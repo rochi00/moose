@@ -10,6 +10,7 @@
 
 #include "LinearSystem.h"
 #include "MooseLinearVariableFV.h"
+#include "PLICGeometry.h"
 #include "FVUtils.h"
 
 #include <algorithm>
@@ -70,6 +71,7 @@ directionIndex(const unsigned int axis, const bool positive)
 {
   return 2 * axis + (positive ? 1 : 0);
 }
+
 }
 
 InputParameters
@@ -89,6 +91,12 @@ MassConservedLevelSetCorrector::validParams()
       "material_density", "Solid/liquid material density used in the mass constraint.");
   params.addRequiredParam<MooseFunctorName>(
       "volumetric_face_flux", "Face flux used by the level-set material-advection equation.");
+  params.addParam<MooseFunctorName>(
+      "coupled_volume_fraction",
+      "",
+      "Optional conservative VOF fraction. When supplied on a two-dimensional convex "
+      "quadrilateral mesh, local PLIC segments define the geometric signed-distance field, and no "
+      "global level-set mass shift is applied.");
   params.addRangeCheckedParam<Real>(
       "interface_width", "interface_width>0", "Half-width of the regularized Heaviside.");
   params.addRangeCheckedParam<Real>("relative_tolerance",
@@ -109,7 +117,10 @@ MassConservedLevelSetCorrector::validParams()
                                     Moose::RelationshipManagerType::ALGEBRAIC |
                                     Moose::RelationshipManagerType::COUPLING,
                                 [](const InputParameters &, InputParameters & rm_params)
-                                { rm_params.set<unsigned short>("layers") = 3; });
+                                {
+                                  rm_params.set<unsigned short>("layers") = 3;
+                                  rm_params.set<bool>("use_point_neighbors") = true;
+                                });
   ExecFlagEnum & exec_enum = params.set<ExecFlagEnum>("execute_on", true);
   exec_enum.addAvailableFlags(EXEC_NONE);
   exec_enum = {EXEC_NONE};
@@ -127,6 +138,7 @@ MassConservedLevelSetCorrector::MassConservedLevelSetCorrector(const InputParame
     _variable_name(getParam<VariableName>("level_set_variable")),
     _material_fraction_name(getParam<MooseFunctorName>("material_fraction")),
     _volumetric_face_flux_name(getParam<MooseFunctorName>("volumetric_face_flux")),
+    _coupled_volume_fraction_name(getParam<MooseFunctorName>("coupled_volume_fraction")),
     _interface_width(getParam<Real>("interface_width")),
     _relative_tolerance(getParam<Real>("relative_tolerance")),
     _maximum_iterations(getParam<unsigned int>("maximum_iterations")),
@@ -139,8 +151,13 @@ MassConservedLevelSetCorrector::MassConservedLevelSetCorrector(const InputParame
     _system(UserObject::_fe_problem.getLinearSystem(_level_set_variable.sys().number())),
     _system_number(_level_set_variable.sys().number()),
     _variable_number(_level_set_variable.number()),
-    _material_density(getFunctor<Real>("material_density"))
+    _material_density(getFunctor<Real>("material_density")),
+    _coupled_volume_fraction(_coupled_volume_fraction_name.empty()
+                                 ? nullptr
+                                 : &getFunctor<Real>("coupled_volume_fraction"))
 {
+  if (_coupled_volume_fraction)
+    _level_set_variable.computeCellGradients();
 }
 
 void
@@ -156,6 +173,7 @@ MassConservedLevelSetCorrector::meshChanged()
   _redistance_value_cells.clear();
   _owned_redistance_cells.clear();
   _minimum_grid_spacing = 0.0;
+  _plic_perimeter = -1.0;
 }
 
 const MassConservedLevelSetCorrector::CellStencil &
@@ -550,6 +568,29 @@ MassConservedLevelSetCorrector::buildRedistanceStencils()
   _minimum_grid_spacing = local_minimum_spacing;
 }
 
+void
+MassConservedLevelSetCorrector::buildCoupledReconstructionCells()
+{
+  if (!_owned_redistance_cells.empty())
+    return;
+
+  Real local_minimum_spacing = std::numeric_limits<Real>::max();
+  for (const auto & elem_info : _fe_problem.mesh().elemInfoVector())
+  {
+    const Elem * const elem = elem_info->elem();
+    if (!elem || !hasBlocks(elem->subdomain_id()) || elem->processor_id() != processor_id())
+      continue;
+
+    _owned_redistance_cells.push_back(elem_info);
+    local_minimum_spacing = std::min(local_minimum_spacing, elem->hmin());
+  }
+
+  _communicator.min(local_minimum_spacing);
+  if (!std::isfinite(local_minimum_spacing))
+    mooseError(name(), ": no active cell spacing is available for coupled PLIC reconstruction.");
+  _minimum_grid_spacing = local_minimum_spacing;
+}
+
 Real
 MassConservedLevelSetCorrector::secondDerivative(const ElemInfo & elem_info,
                                                  const unsigned int axis,
@@ -723,6 +764,220 @@ MassConservedLevelSetCorrector::localPseudoTimeStep(const ElemInfo & elem_info,
     }
 
   return minimum_distance / dimension;
+}
+
+void
+MassConservedLevelSetCorrector::reconstructFromCoupledVolumeFraction(const Moose::StateArg & state)
+{
+  if (!_coupled_volume_fraction)
+    return;
+  if (_fe_problem.mesh().dimension() != 2)
+    mooseError(name(), ": coupled VOF reconstruction currently requires a two-dimensional mesh.");
+
+  buildCoupledReconstructionCells();
+
+  const auto planes = plicPlanes(state);
+  std::vector<NS::PLIC::Segment> segments;
+  Real local_maximum_fraction_error = 0.0;
+  constexpr Real fraction_tolerance = 1e-12;
+
+  for (const auto & elem_info : _fe_problem.mesh().elemInfoVector())
+  {
+    const Elem * const elem = elem_info->elem();
+    if (!elem || !hasBlocks(elem->subdomain_id()))
+      continue;
+    if (elem->processor_id() != _communicator.rank())
+      continue;
+
+    Real alpha = (*_coupled_volume_fraction)(makeElemArg(elem), state);
+    if (!std::isfinite(alpha) || alpha < -fraction_tolerance || alpha > 1.0 + fraction_tolerance)
+      mooseError(name(),
+                 ": nonphysical coupled VOF fraction ",
+                 alpha,
+                 " (lower violation ",
+                 std::max(0.0, -alpha),
+                 ", upper violation ",
+                 std::max(0.0, alpha - 1.0),
+                 ") in element ",
+                 elem->id(),
+                 ".");
+    alpha = std::clamp(alpha, 0.0, 1.0);
+    if (alpha <= fraction_tolerance || alpha >= 1.0 - fraction_tolerance)
+      continue;
+
+    if (elem->n_vertices() != 4)
+      mooseError(name(),
+                 ": coupled VOF reconstruction currently supports convex quadrilateral elements; "
+                 "element ",
+                 elem->id(),
+                 " has ",
+                 elem->n_vertices(),
+                 " vertices.");
+
+    std::vector<Point> vertices;
+    vertices.reserve(elem->n_vertices());
+    for (const auto vertex : make_range(elem->n_vertices()))
+      vertices.push_back(elem->point(vertex));
+    if (!NS::PLIC::isConvex(vertices) || NS::PLIC::polygonArea(vertices) <= libMesh::TOLERANCE)
+      mooseError(name(), ": element ", elem->id(), " is not a nondegenerate convex quadrilateral.");
+
+    const auto plane_it = planes.find(elem->id());
+    if (plane_it == planes.end())
+      mooseError(name(), ": no adaptive PLIC plane is available for mixed element ", elem->id());
+    const auto & plane = plane_it->second;
+    const Real reconstructed_fraction =
+        NS::PLIC::positiveFraction(plane.normal, plane.offset, vertices);
+    local_maximum_fraction_error =
+        std::max(local_maximum_fraction_error, std::abs(reconstructed_fraction - alpha));
+    segments.push_back(NS::PLIC::interfaceSegment(Point(), plane.normal, plane.offset, vertices));
+  }
+
+  std::vector<Real> serialized_segments;
+  serialized_segments.reserve(4 * segments.size());
+  for (const auto & segment : segments)
+  {
+    serialized_segments.push_back(segment.first(0));
+    serialized_segments.push_back(segment.first(1));
+    serialized_segments.push_back(segment.second(0));
+    serialized_segments.push_back(segment.second(1));
+  }
+  _communicator.allgather(serialized_segments, false);
+  if (serialized_segments.size() % 4)
+    mooseError(name(), ": received an invalid serialized PLIC segment buffer.");
+
+  segments.clear();
+  segments.reserve(serialized_segments.size() / 4);
+  for (std::size_t entry = 0; entry < serialized_segments.size(); entry += 4)
+    segments.push_back({Point(serialized_segments[entry], serialized_segments[entry + 1]),
+                        Point(serialized_segments[entry + 2], serialized_segments[entry + 3])});
+
+  const unsigned int global_segment_count = segments.size();
+  if (!global_segment_count)
+    mooseError(name(),
+               ": the coupled VOF field contains no interfacial cells with fractions in (0,1).");
+
+  Real reconstructed_perimeter = 0.0;
+  for (const auto & segment : segments)
+    reconstructed_perimeter += (segment.second - segment.first).norm();
+  if (state.state == 0)
+    _plic_perimeter = reconstructed_perimeter;
+
+  auto & algebraic_solution = _system.solutionState(state.state, state.iteration_type);
+  auto & current_local_solution = *_system.system().current_local_solution;
+  for (const auto * const elem_info : _owned_redistance_cells)
+  {
+    const Elem * const elem = elem_info->elem();
+    Real alpha = (*_coupled_volume_fraction)(makeElemArg(elem), state);
+    alpha = std::clamp(alpha, 0.0, 1.0);
+
+    Real nearest_distance = std::numeric_limits<Real>::max();
+    for (const auto & segment : segments)
+      nearest_distance =
+          std::min(nearest_distance, NS::PLIC::distanceToSegment(elem_info->centroid(), segment));
+
+    if (!std::isfinite(nearest_distance) || nearest_distance == std::numeric_limits<Real>::max())
+      mooseError(name(), ": failed to compute a distance to the gathered PLIC interface.");
+
+    Real reconstructed_value = 0.0;
+    if (alpha > 0.5 + fraction_tolerance)
+      reconstructed_value = nearest_distance;
+    else if (alpha < 0.5 - fraction_tolerance)
+      reconstructed_value = -nearest_distance;
+
+    const dof_id_type dof = elem_info->dofIndices()[_system_number][_variable_number];
+    algebraic_solution.set(dof, reconstructed_value);
+  }
+  algebraic_solution.close();
+  algebraic_solution.localize(current_local_solution, _system.dofMap().get_send_list());
+  if (state.state == 0)
+    _system.setSolution(current_local_solution);
+  if (state.state == 0 && !_correcting_after_mesh_change)
+    _system.computeGradients();
+
+  _communicator.max(local_maximum_fraction_error);
+  if (_report)
+    _console << name() << ": reconstructed " << global_segment_count
+             << " CLSVOF PLIC segments with maximum cell-fraction error "
+             << local_maximum_fraction_error << " and perimeter " << reconstructed_perimeter
+             << std::endl;
+}
+
+NS::PLIC::PlaneMap
+MassConservedLevelSetCorrector::plicPlanes(const Moose::StateArg & state) const
+{
+  std::vector<NS::PLIC::AdaptiveCell> cells;
+  const auto & mesh = _fe_problem.mesh();
+  cells.reserve(mesh.getMesh().n_active_elem());
+  for (const auto * const elem : mesh.getMesh().active_element_ptr_range())
+  {
+    if (!elem || !hasBlocks(elem->subdomain_id()))
+      continue;
+    const auto & elem_info = mesh.elemInfo(elem->id());
+    cells.push_back({elem,
+                     _level_set_variable.getElemValue(elem_info, state),
+                     (*_coupled_volume_fraction)(makeElemArg(elem), state)});
+  }
+  return NS::PLIC::reconstructAdaptivePlanes(
+      _fe_problem.mesh().getMesh(), cells, _maximum_iterations);
+}
+
+Real
+MassConservedLevelSetCorrector::plicPerimeter() const
+{
+  if (!_coupled_volume_fraction)
+    mooseError(name(), ": PLIC perimeter requires a coupled VOF fraction.");
+  if (_fe_problem.mesh().dimension() != 2)
+    mooseError(name(), ": PLIC perimeter currently requires a two-dimensional mesh.");
+  if (_plic_perimeter >= 0.0)
+    return _plic_perimeter;
+
+  const auto state = Moose::currentState();
+  const auto planes = plicPlanes(state);
+  constexpr Real fraction_tolerance = 1e-12;
+  Real local_perimeter = 0.0;
+  for (const auto & elem_info : _fe_problem.mesh().elemInfoVector())
+  {
+    const Elem * const elem = elem_info->elem();
+    if (!elem || !hasBlocks(elem->subdomain_id()) || elem->processor_id() != processor_id())
+      continue;
+
+    Real alpha = (*_coupled_volume_fraction)(makeElemArg(elem), state);
+    if (!std::isfinite(alpha) || alpha < -fraction_tolerance || alpha > 1.0 + fraction_tolerance)
+      mooseError(name(),
+                 ": cannot compute PLIC perimeter from nonphysical fraction ",
+                 alpha,
+                 " in element ",
+                 elem->id(),
+                 ".");
+    alpha = std::clamp(alpha, 0.0, 1.0);
+    if (alpha <= fraction_tolerance || alpha >= 1.0 - fraction_tolerance)
+      continue;
+
+    if (elem->n_vertices() != 4)
+      mooseError(name(),
+                 ": PLIC perimeter requires convex quadrilateral elements; element ",
+                 elem->id(),
+                 " has ",
+                 elem->n_vertices(),
+                 " vertices.");
+
+    std::vector<Point> vertices;
+    vertices.reserve(elem->n_vertices());
+    for (const auto vertex : make_range(elem->n_vertices()))
+      vertices.push_back(elem->point(vertex));
+    if (!NS::PLIC::isConvex(vertices) || NS::PLIC::polygonArea(vertices) <= libMesh::TOLERANCE)
+      mooseError(name(), ": element ", elem->id(), " is not a nondegenerate convex quadrilateral.");
+
+    const auto plane_it = planes.find(elem->id());
+    if (plane_it == planes.end())
+      mooseError(name(), ": no adaptive PLIC plane is available for mixed element ", elem->id());
+    const auto segment = NS::PLIC::interfaceSegment(
+        Point(), plane_it->second.normal, plane_it->second.offset, vertices);
+    local_perimeter += (segment.second - segment.first).norm();
+  }
+
+  _communicator.sum(local_perimeter);
+  return local_perimeter;
 }
 
 void
@@ -1029,6 +1284,11 @@ MassConservedLevelSetCorrector::massConservingShift(const Real target_mass,
 Real
 MassConservedLevelSetCorrector::correctMassOnly()
 {
+  if (_coupled_volume_fraction)
+    mooseError(name(),
+               ": correctMassOnly() is not available when a coupled VOF fraction owns material "
+               "conservation.");
+
   if (!std::isfinite(_conserved_mass))
     _conserved_mass = materialMass(0.0, Moose::oldState());
 
@@ -1051,7 +1311,10 @@ Real
 MassConservedLevelSetCorrector::correct()
 {
   LevelSetValues pre_correction_values;
-  buildRedistanceStencils();
+  if (_coupled_volume_fraction)
+    buildCoupledReconstructionCells();
+  else
+    buildRedistanceStencils();
   for (const auto * const elem_info : _owned_redistance_cells)
   {
     const auto dof = elem_info->dofIndices()[_system_number][_variable_number];
@@ -1059,8 +1322,10 @@ MassConservedLevelSetCorrector::correct()
         dof, _level_set_variable.getElemValue(*elem_info, Moose::currentState()));
   }
 
-  redistance();
-  const Real shift = correctMassOnly();
+  reconstructFromCoupledVolumeFraction();
+  if (!_coupled_volume_fraction)
+    redistance();
+  const Real shift = _coupled_volume_fraction ? 0.0 : correctMassOnly();
   _last_normalized_update = 0.0;
   for (const auto * const elem_info : _owned_redistance_cells)
   {
@@ -1073,8 +1338,8 @@ MassConservedLevelSetCorrector::correct()
   }
   _communicator.max(_last_normalized_update);
   if (_report)
-    _console << name() << ": normalized total redistance/mass correction "
-             << _last_normalized_update << std::endl;
+    _console << name() << ": normalized total interface correction " << _last_normalized_update
+             << std::endl;
   return shift;
 }
 
@@ -1093,14 +1358,19 @@ MassConservedLevelSetCorrector::correctAfterMeshChange()
   for (unsigned int state_index = number_of_states; state_index-- > 1;)
   {
     const Moose::StateArg state{state_index, Moose::SolutionIterationType::Time};
-    const Real target_mass = materialMass(0.0, state);
-    redistance(state);
-    const Real uncorrected_mass = materialMass(0.0, state);
-    const Real shift = massConservingShift(target_mass, uncorrected_mass);
+    if (_coupled_volume_fraction)
+      reconstructFromCoupledVolumeFraction(state);
+
+    const Real target_mass = _coupled_volume_fraction ? 0.0 : materialMass(0.0, state);
+    if (!_coupled_volume_fraction)
+      redistance(state);
+    const Real uncorrected_mass = _coupled_volume_fraction ? 0.0 : materialMass(0.0, state);
+    const Real shift =
+        _coupled_volume_fraction ? 0.0 : massConservingShift(target_mass, uncorrected_mass);
     if (shift != 0.0)
       applyShift(shift, state);
 
-    if (_report)
+    if (_report && !_coupled_volume_fraction)
       _console << name() << ": post-remesh state " << state_index << " level-set mass "
                << uncorrected_mass << " -> " << materialMass(0.0, state) << " (target "
                << target_mass << "), uniform shift " << shift << std::endl;

@@ -10,6 +10,7 @@
 
 #include "Marker.h"
 #include "MooseLinearVariableFV.h"
+#include "PLICGeometry.h"
 
 #include <array>
 #include <vector>
@@ -62,6 +63,10 @@ protected:
   LinearSystem & _level_set_system;
   const unsigned int _system_number;
   const unsigned int _variable_number;
+  MooseLinearVariableFVReal * const _coupled_volume_fraction_variable;
+  LinearSystem * const _coupled_volume_fraction_system;
+  const unsigned int _coupled_system_number;
+  const unsigned int _coupled_variable_number;
   const Real _refine_band_cells;
   const Real _coarsen_band_cells;
   const bool _conservative_prolongation;
@@ -69,4 +74,5 @@ protected:
   MassConservedLevelSetCorrector * const _level_set_corrector;
   std::vector<std::vector<libMesh::NumericVector<Number> *>> _prolongation_gradients;
   std::vector<libMesh::NumericVector<Number> *> _projected_material_fractions;
+  std::vector<NS::PLIC::PersistentPlaneMap> _prolongation_planes;
 };

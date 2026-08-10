@@ -71,6 +71,10 @@ public:
   void freezeVOFTransportState(const bool use_previous_timestep_flux = false);
   void adoptPublishedVOFTransportState();
   void clearVOFTransportState();
+  bool requiresPressureProjectionAfterMeshChange() const
+  {
+    return _requires_pressure_projection_after_mesh_change;
+  }
 
   /// Update the additional pressure-equation source-flux functors before the pressure solve.
   void updateAdditionalPressureFluxFunctors(const bool with_updated_pressure, const bool verbose);
@@ -216,4 +220,5 @@ protected:
   bool _suppress_explicit_hydrostatic_pressure_flux = false;
   bool _suppress_startup_pressure_predictor_flux_sources = false;
   bool _pressure_coupled_velocity_correction_valid = false;
+  bool _requires_pressure_projection_after_mesh_change = false;
 };

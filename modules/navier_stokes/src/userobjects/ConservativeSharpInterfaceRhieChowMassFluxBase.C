@@ -544,6 +544,20 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::meshChanged()
 {
   RhieChowMassFlux::meshChanged();
   initializeAdditionalPressureFluxStorage();
+
+  // Face IDs and the pressure-corrected face field do not transfer across AMR. Seed every new
+  // face from the transferred cell velocity; the next pressure solve will replace this field with
+  // its conservative pressure-corrected flux.
+  const auto time_arg = Moose::currentState();
+  for (const auto * fi : flowFaceInfo())
+  {
+    const Real phi = interpolatedPhysicalFaceFlux(fi, time_arg);
+    _corrected_face_phi[fi->id()] = phi;
+    _previous_timestep_corrected_face_phi[fi->id()] = phi;
+    _face_mass_flux[fi->id()] = transportMassFluxDensityFromVolumetricPhi(fi, phi, time_arg);
+  }
+  _corrected_face_phi_seeded = true;
+  _requires_pressure_projection_after_mesh_change = true;
 }
 
 void
@@ -609,6 +623,7 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::cachePressureEquationFlux()
                pressure_writeback_face_ainv_relative_tolerance * max_abs_normal_pressure_ainv);
   cacheCurrentCorrectedVolumetricFlux(degenerate_normal_pressure_ainv_tol);
   _pressure_coupled_velocity_correction_valid = false;
+  _requires_pressure_projection_after_mesh_change = false;
 }
 
 void

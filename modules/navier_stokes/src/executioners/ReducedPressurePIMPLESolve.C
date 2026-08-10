@@ -12,6 +12,7 @@
 #include "LinearSystem.h"
 #include "ConservativeSharpInterfaceRhieChowMassFlux.h"
 #include "ConservativeSharpInterfaceVOFMULESCorrector.h"
+#include "ConservativeGeometricCLSVOFAdvector.h"
 #include "MassConservedLevelSetCorrector.h"
 #include "FEProblemBase.h"
 #include "LinearFVLowMachDivergence.h"
@@ -411,11 +412,6 @@ ReducedPressurePIMPLESolve::ReducedPressurePIMPLESolve(Executioner & ex)
     paramError("low_mach_level_set_aitken_min_relaxation",
                "The minimum Aitken relaxation must not exceed the maximum relaxation.");
 
-  if (_pin_pressure)
-    paramError("pin_pressure",
-               "ReducedPressurePIMPLE supports pressure boundary-condition constraints only; "
-               "pressure pinning is not supported.");
-
   const bool has_mass_flux = !getParam<UserObjectName>("low_mach_mass_flux").empty();
   if (_has_low_mach_mass_system != has_mass_flux)
     paramError(_has_low_mach_mass_system ? "low_mach_mass_flux" : "low_mach_mass_system",
@@ -569,6 +565,57 @@ ReducedPressurePIMPLESolve::sharpInterfaceVOFCorrector(const SolverSystemName & 
   return corrector_match;
 }
 
+ConservativeGeometricCLSVOFAdvector *
+ReducedPressurePIMPLESolve::geometricCLSVOFAdvector(const SolverSystemName & system_name) const
+{
+  std::vector<UserObject *> objs;
+  _problem.theWarehouse()
+      .query()
+      .condition<AttribSystem>("UserObject")
+      .condition<AttribThread>(0)
+      .queryInto(objs);
+
+  ConservativeGeometricCLSVOFAdvector * match = nullptr;
+  for (const auto & obj : objs)
+    if (auto * advector = dynamic_cast<ConservativeGeometricCLSVOFAdvector *>(obj);
+        advector && advector->systemName() == system_name)
+    {
+      if (match)
+        mooseError("ReducedPressurePIMPLESolve found multiple geometric CLSVOF advectors for "
+                   "system '",
+                   system_name,
+                   "'.");
+      match = advector;
+    }
+  return match;
+}
+
+ConservativeGeometricCLSVOFAdvector *
+ReducedPressurePIMPLESolve::geometricCLSVOFAdvectorForLevelSet(
+    const SolverSystemName & system_name) const
+{
+  std::vector<UserObject *> objs;
+  _problem.theWarehouse()
+      .query()
+      .condition<AttribSystem>("UserObject")
+      .condition<AttribThread>(0)
+      .queryInto(objs);
+
+  ConservativeGeometricCLSVOFAdvector * match = nullptr;
+  for (const auto & obj : objs)
+    if (auto * advector = dynamic_cast<ConservativeGeometricCLSVOFAdvector *>(obj);
+        advector && advector->levelSetSystemName() == system_name)
+    {
+      if (match)
+        mooseError("ReducedPressurePIMPLESolve found multiple geometric CLSVOF advectors for "
+                   "level-set system '",
+                   system_name,
+                   "'.");
+      match = advector;
+    }
+  return match;
+}
+
 MassConservedLevelSetCorrector *
 ReducedPressurePIMPLESolve::massConservedLevelSetCorrector(
     const SolverSystemName & system_name) const
@@ -642,7 +689,9 @@ ReducedPressurePIMPLESolve::initializeSolveLoop(const SolverParams & solver_para
 
   if (_should_solve_pressure)
   {
-    initializeStartupPressureField(solver_params);
+    const auto * const sharp_rc = sharpInterfaceRC();
+    initializeStartupPressureField(
+        solver_params, sharp_rc && sharp_rc->requiresPressureProjectionAfterMeshChange());
     commitAcceptedVOFTransportHistoryIfNeeded();
   }
 
@@ -1505,15 +1554,19 @@ ReducedPressurePIMPLESolve::advanceVolumeFractionSubcycleOldState(LinearSystem &
 }
 
 void
-ReducedPressurePIMPLESolve::initializeStartupPressureField(const SolverParams & solver_params)
+ReducedPressurePIMPLESolve::initializeStartupPressureField(const SolverParams & solver_params,
+                                                           const bool force_post_mesh_projection)
 {
-  if (!startupPressureInitializationEnabled() || _problem.timeStep() != 1)
+  const bool initialize_startup =
+      startupPressureInitializationEnabled() && _problem.timeStep() == 1;
+  if (!initialize_startup && !force_post_mesh_projection)
     return;
 
   if (!_should_solve_pressure)
     return;
 
-  _console << "Applying startup continuity projection before PIMPLE iterations" << std::endl;
+  _console << (initialize_startup ? "Applying startup" : "Applying post-AMR")
+           << " continuity projection before PIMPLE iterations" << std::endl;
 
   // Honor the current reduced-pressure field, assemble the momentum predictor coefficients, and run
   // pressure-only startup continuity corrections before the first outer iteration.
@@ -1524,7 +1577,8 @@ ReducedPressurePIMPLESolve::initializeStartupPressureField(const SolverParams & 
   assembleMomentumPredictorWithoutSolve();
   _rc_uo->initFaceMassFlux();
 
-  _console << "Applying startup continuity corrections" << std::endl;
+  _console << (initialize_startup ? "Applying startup" : "Applying post-AMR")
+           << " continuity corrections" << std::endl;
 
   for (unsigned int startup_it = 0; startup_it < _startup_flux_corrections; ++startup_it)
     (void)correctStartupContinuityOnce(solver_params);
@@ -1594,9 +1648,20 @@ ReducedPressurePIMPLESolve::solveVolumeFractionSystems()
              << " to " << num_subcycles << " to keep alpha CFL <= " << _volume_fraction_max_courant
              << " at dt=" << global_dt << std::endl;
 
+  std::vector<bool> solved(_active_scalar_system_names.size(), false);
+  // A geometric advector owns both alpha and phi. Advance it before visiting either coupled
+  // level-set residual slot, regardless of the user-provided active-scalar ordering.
   for (const auto i : index_range(_active_scalar_system_names))
-    residuals[i] =
-        solveOneVolumeFractionSystem(i, num_subcycles, subcycle_dt, global_dt, global_time_old);
+    if (geometricCLSVOFAdvector(_active_scalar_system_names[i]))
+    {
+      residuals[i] =
+          solveOneVolumeFractionSystem(i, num_subcycles, subcycle_dt, global_dt, global_time_old);
+      solved[i] = true;
+    }
+  for (const auto i : index_range(_active_scalar_system_names))
+    if (!solved[i])
+      residuals[i] =
+          solveOneVolumeFractionSystem(i, num_subcycles, subcycle_dt, global_dt, global_time_old);
 
   _problem.dt() = global_dt;
   _problem.time() = global_time;
@@ -1615,6 +1680,20 @@ ReducedPressurePIMPLESolve::solveOneVolumeFractionSystem(const unsigned int i,
 {
   auto * system = _active_scalar_systems[i];
   auto * corrector = sharpInterfaceVOFCorrector(_active_scalar_system_names[i]);
+  auto * geometric_advector = geometricCLSVOFAdvector(_active_scalar_system_names[i]);
+
+  if (corrector && geometric_advector)
+    mooseError("Active-scalar system '",
+               _active_scalar_system_names[i],
+               "' cannot use both MULES and geometric CLSVOF transport.");
+
+  if (geometric_advector)
+    return runGeometricCLSVOFTransport(
+        *geometric_advector, num_subcycles, subcycle_dt, global_dt, global_time_old);
+
+  if (auto * coupled_advector =
+          geometricCLSVOFAdvectorForLevelSet(_active_scalar_system_names[i]))
+    return {1, coupled_advector->levelSetResidual()};
 
   if (!corrector)
   {
@@ -1667,6 +1746,38 @@ ReducedPressurePIMPLESolve::solveOneVolumeFractionSystem(const unsigned int i,
   setPreviousNewtonToCurrent(*system);
 
   return residual;
+}
+
+std::pair<unsigned int, Real>
+ReducedPressurePIMPLESolve::runGeometricCLSVOFTransport(
+    ConservativeGeometricCLSVOFAdvector & advector,
+    const unsigned int num_subcycles,
+    const Real subcycle_dt,
+    const Real global_dt,
+    const Real global_time_old)
+{
+  auto * level_set_corrector = massConservedLevelSetCorrector(advector.levelSetSystemName());
+  if (!level_set_corrector || !level_set_corrector->usesCoupledVolumeFraction() ||
+      level_set_corrector->coupledVolumeFractionName() != advector.variableName())
+    mooseError("Geometric CLSVOF advector '",
+               advector.name(),
+               "' requires a MassConservedLevelSetCorrector on system '",
+               advector.levelSetSystemName(),
+               "' coupled to volume fraction '",
+               advector.variableName(),
+               "'.");
+
+  advector.prepareTimestep();
+  for (const auto subcycle : make_range(num_subcycles))
+  {
+    setProblemSubcycleTime(subcycle, subcycle_dt, global_time_old);
+    _problem.execute(EXEC_NONLINEAR);
+    const bool x_first = (_problem.timeStep() + subcycle) % 2 == 1;
+    advector.advance(subcycle_dt, subcycle_dt / global_dt, x_first);
+    level_set_corrector->correct();
+  }
+  advector.finalizeTimestep();
+  return {1, advector.alphaResidual()};
 }
 
 std::pair<unsigned int, Real>

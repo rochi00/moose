@@ -39,6 +39,27 @@ WCNSLinearFVConservativeSharpInterfaceVOFPhysics::validParams()
                       "Singleton volume-fraction variable transported by the VOF equation.");
   params.setDocString("initial_scalar_variables",
                       "Initial condition for the transported volume fraction.");
+  MooseEnum interface_advection("mules geometric_clsvof", "mules");
+  params.addParam<MooseEnum>(
+      "interface_advection",
+      interface_advection,
+      "Interface transport algorithm. The geometric CLSVOF option currently supports distributed "
+      "two-to-one adaptive Cartesian quadrilateral meshes with prescribed inflow and "
+      "zero-gradient outflow boundaries.");
+  params.addParam<SolverSystemName>("geometric_level_set_system",
+                                    "Level-set system coupled to geometric CLSVOF transport.");
+  params.addParam<VariableName>("geometric_level_set_variable",
+                                "Level-set variable coupled to geometric CLSVOF transport.");
+  params.addParam<MooseFunctorName>(
+      "geometric_inflow_volume_fraction",
+      "Prescribed incoming volume fraction on every geometric CLSVOF boundary inflow face.");
+  params.addParam<MooseFunctorName>(
+      "geometric_inflow_level_set",
+      "Prescribed incoming level set on every geometric CLSVOF boundary inflow face.");
+  params.addParam<FunctionName>(
+      "initial_level_set_function",
+      "Optional signed level-set function used to initialize the volume fraction by local PLIC "
+      "clipping instead of pointwise function evaluation.");
   params.setDocString("passive_scalar_advection_interpolation",
                       "Matrix interpolation method for the volume-fraction transport equation.");
   params.addParam<MooseFunctorName>(
@@ -163,6 +184,10 @@ WCNSLinearFVConservativeSharpInterfaceVOFPhysics::validParams()
                                             "Gas-phase dynamic viscosity functor.");
 
   params.addParamNamesToGroup("system_names passive_scalar_names initial_scalar_variables "
+                              "interface_advection geometric_level_set_system "
+                              "geometric_level_set_variable geometric_inflow_volume_fraction "
+                              "geometric_inflow_level_set "
+                              "initial_level_set_function "
                               "passive_scalar_advection_interpolation compression_factor "
                               "interface_normal_functor phase_change_divergence "
                               "phase_change_volume_fraction_source_name "
@@ -197,7 +222,28 @@ WCNSLinearFVConservativeSharpInterfaceVOFPhysics::WCNSLinearFVConservativeSharpI
                "The complementary volume-fraction name must differ from the transported "
                "volume-fraction variable name.");
 
-  if (getParam<MooseEnum>("passive_scalar_advection_interpolation") != "upwind")
+  const bool geometric = getParam<MooseEnum>("interface_advection") == "geometric_clsvof";
+  if (geometric && !isParamValid("geometric_level_set_system"))
+    paramError("geometric_level_set_system", "Required for geometric CLSVOF transport.");
+  if (geometric && !isParamValid("geometric_level_set_variable"))
+    paramError("geometric_level_set_variable", "Required for geometric CLSVOF transport.");
+  if (geometric && (isParamValid("geometric_inflow_volume_fraction") !=
+                    isParamValid("geometric_inflow_level_set")))
+    paramError("geometric_inflow_level_set",
+               "Geometric CLSVOF inflow requires both geometric_inflow_volume_fraction and "
+               "geometric_inflow_level_set.");
+  if (geometric && !getParam<MooseFunctorName>("phase_change_divergence").empty())
+    paramError("phase_change_divergence",
+               "Phase-change sources are not implemented for geometric CLSVOF transport.");
+  if (geometric && !getParam<std::vector<VariableName>>("confined_scalar_variables").empty())
+    paramError("confined_scalar_variables",
+               "Confined-scalar transport is not implemented for geometric CLSVOF transport.");
+  if (geometric &&
+      (isParamValid("conserved_enthalpy_variable") || isParamValid("thermal_energy_variable")))
+    paramError("interface_advection",
+               "Conserved thermal transport is not implemented for geometric CLSVOF transport.");
+
+  if (!geometric && getParam<MooseEnum>("passive_scalar_advection_interpolation") != "upwind")
     paramError("passive_scalar_advection_interpolation",
                "The sharp-interface VOF physics uses a bounded-base-plus-limited-correction "
                "structure, so the matrix transport must remain on donor/upwind transport.");
@@ -216,18 +262,26 @@ WCNSLinearFVConservativeSharpInterfaceVOFPhysics::addInitialConditions()
     return;
 
   const auto & alpha_name = _passive_scalar_names[0];
+  const bool use_level_set_ic = isParamValid("initial_level_set_function");
   if (!shouldCreateIC(alpha_name,
                       _blocks,
-                      /*whether IC is a default*/ !isParamSetByUser("initial_scalar_variables"),
-                      /*error if already an IC*/ isParamSetByUser("initial_scalar_variables")))
+                      /*whether IC is a default*/ !use_level_set_ic &&
+                          !isParamSetByUser("initial_scalar_variables"),
+                      /*error if already an IC*/ use_level_set_ic ||
+                          isParamSetByUser("initial_scalar_variables")))
     return;
 
-  auto params = getFactory().getValidParams("FVFunctionIC");
+  const std::string ic_type = use_level_set_ic ? "FVLevelSetPLICVolumeFractionIC" : "FVFunctionIC";
+  auto params = getFactory().getValidParams(ic_type);
   assignBlocks(params, _blocks);
   params.set<VariableName>("variable") = alpha_name;
-  params.set<FunctionName>("function") =
-      getParam<std::vector<FunctionName>>("initial_scalar_variables")[0];
-  getProblem().addFVInitialCondition("FVFunctionIC", prefix() + alpha_name + "_ic", params);
+  if (use_level_set_ic)
+    params.set<FunctionName>("level_set_function") =
+        getParam<FunctionName>("initial_level_set_function");
+  else
+    params.set<FunctionName>("function") =
+        getParam<std::vector<FunctionName>>("initial_scalar_variables")[0];
+  getProblem().addFVInitialCondition(ic_type, prefix() + alpha_name + "_ic", params);
 }
 
 void
@@ -299,6 +353,34 @@ WCNSLinearFVConservativeSharpInterfaceVOFPhysics::addMixtureFunctorMaterial(
 void
 WCNSLinearFVConservativeSharpInterfaceVOFPhysics::addUserObjects()
 {
+  if (getParam<MooseEnum>("interface_advection") == "geometric_clsvof")
+  {
+    const std::string object_type = "ConservativeGeometricCLSVOFAdvector";
+    auto params = getFactory().getValidParams(object_type);
+    assignBlocks(params, _blocks);
+    const auto & alpha_name = _passive_scalar_names[0];
+    params.set<SolverSystemName>("system_name") = getSolverSystem(alpha_name);
+    params.set<VariableName>("variable") = alpha_name;
+    params.set<SolverSystemName>("level_set_system_name") =
+        getParam<SolverSystemName>("geometric_level_set_system");
+    params.set<VariableName>("level_set_variable") =
+        getParam<VariableName>("geometric_level_set_variable");
+    params.set<MooseFunctorName>("face_flux") = "vof_transport_phi";
+    params.set<MooseFunctorName>("liquid_density") =
+        getParam<MooseFunctorName>("liquid_density_name");
+    params.set<MooseFunctorName>("gas_density") = getParam<MooseFunctorName>("gas_density_name");
+    if (isParamValid("geometric_inflow_volume_fraction"))
+    {
+      params.set<MooseFunctorName>("inflow_volume_fraction") =
+          getParam<MooseFunctorName>("geometric_inflow_volume_fraction");
+      params.set<MooseFunctorName>("inflow_level_set") =
+          getParam<MooseFunctorName>("geometric_inflow_level_set");
+    }
+    params.set<Real>("boundedness_tolerance") = getParam<Real>("vof_boundedness_tolerance");
+    getProblem().addUserObject(object_type, prefix() + "geometric_clsvof", params);
+    return;
+  }
+
   const std::string object_type = "ConservativeSharpInterfaceVOFMULESCorrector";
   const std::string object_name = prefix() + "vof_mules";
   auto params = getFactory().getValidParams(object_type);
@@ -373,6 +455,9 @@ WCNSLinearFVConservativeSharpInterfaceVOFPhysics::addUserObjects()
 void
 WCNSLinearFVConservativeSharpInterfaceVOFPhysics::addScalarAdvectionKernels()
 {
+  if (getParam<MooseEnum>("interface_advection") == "geometric_clsvof")
+    return;
+
   const std::string kernel_type = "LinearFVMaterialAdvection";
   auto params = getFactory().getValidParams(kernel_type);
   assignBlocks(params, _blocks);
@@ -404,6 +489,9 @@ WCNSLinearFVConservativeSharpInterfaceVOFPhysics::addScalarOutletBC()
 {
   const auto & outlet_boundaries = _flow_equations_physics->getOutletBoundaries();
   if (outlet_boundaries.empty())
+    return;
+
+  if (getParam<MooseEnum>("interface_advection") == "geometric_clsvof")
     return;
 
   const auto & alpha_name = _passive_scalar_names[0];

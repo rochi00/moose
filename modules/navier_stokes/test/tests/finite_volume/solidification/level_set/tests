@@ -63,6 +63,206 @@
     max_threads = 1
   []
 
+  [material_advection_amr_affine_distributed]
+    type = CSVDiff
+    input = material_advection_amr_affine.i
+    csvdiff = material_advection_amr_affine.csv
+    cli_args = 'Mesh/parallel_type=distributed Outputs/file_base=material_advection_amr_affine'
+    prereq = material_advection_amr_affine
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Affine material advection across a static 2:1 interface shall be invariant '
+                  'under distributed mesh partitioning.'
+  []
+
+  [material_advection_amr_affine_reverse_distributed]
+    type = CSVDiff
+    input = material_advection_amr_affine.i
+    csvdiff = material_advection_amr_affine_reverse.csv
+    cli_args = "Mesh/parallel_type=distributed Functions/velocity_x/expression=-1 "
+               "Functions/velocity_y/expression=-0.5 "
+               "Functions/manufactured_source/expression='-1 + x + 2 * y' "
+               "Outputs/file_base=material_advection_amr_affine_reverse"
+    prereq = material_advection_amr_affine_reverse
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Reverse affine material advection across a static 2:1 interface shall be '
+                  'invariant under distributed mesh partitioning.'
+  []
+
+  [material_advection_amr_patch_affine]
+    type = CSVDiff
+    input = material_advection_amr_affine.i
+    csvdiff = material_advection_amr_patch_affine.csv
+    cli_args = "Adaptivity/Markers/refine_right/bottom_left='0.25 0.25 0' "
+               "Adaptivity/Markers/refine_right/top_right='0.75 0.75 0' "
+               "Outputs/file_base=material_advection_amr_patch_affine Outputs/exodus=false"
+    prereq = material_advection_amr_affine
+    requirement = 'Geometry-aware material advection shall preserve an affine field across the '
+                  'faces and corners of a nested 2:1 refined patch.'
+    max_threads = 1
+  []
+
+  [material_advection_amr_patch_affine_distributed]
+    type = CSVDiff
+    input = material_advection_amr_affine.i
+    csvdiff = material_advection_amr_patch_affine.csv
+    cli_args = "Mesh/parallel_type=distributed "
+               "Adaptivity/Markers/refine_right/bottom_left='0.25 0.25 0' "
+               "Adaptivity/Markers/refine_right/top_right='0.75 0.75 0' "
+               "Outputs/file_base=material_advection_amr_patch_affine Outputs/exodus=false"
+    prereq = material_advection_amr_patch_affine
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Affine material advection across nested 2:1 patch corners shall be invariant '
+                  'under distributed mesh partitioning.'
+  []
+
+  [material_advection_amr_patch_constant]
+    type = CSVDiff
+    input = material_advection_amr_affine.i
+    csvdiff = material_advection_amr_patch_constant.csv
+    cli_args = "Adaptivity/Markers/refine_right/bottom_left='0.25 0.25 0' "
+               "Adaptivity/Markers/refine_right/top_right='0.75 0.75 0' "
+               "Functions/affine/expression=3.25 "
+               "Functions/manufactured_source/expression=3.25 "
+               "Outputs/file_base=material_advection_amr_patch_constant Outputs/exodus=false"
+    prereq = material_advection_amr_patch_affine
+    requirement = 'The material-advection operator shall exactly preserve a constant free stream '
+                  'across every face and corner of a nested 2:1 refined patch.'
+    max_threads = 1
+  []
+
+  [material_advection_amr_patch_constant_distributed]
+    type = CSVDiff
+    input = material_advection_amr_affine.i
+    csvdiff = material_advection_amr_patch_constant.csv
+    cli_args = "Mesh/parallel_type=distributed "
+               "Adaptivity/Markers/refine_right/bottom_left='0.25 0.25 0' "
+               "Adaptivity/Markers/refine_right/top_right='0.75 0.75 0' "
+               "Functions/affine/expression=3.25 "
+               "Functions/manufactured_source/expression=3.25 "
+               "Outputs/file_base=material_advection_amr_patch_constant Outputs/exodus=false"
+    prereq = material_advection_amr_patch_constant
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Constant free-stream preservation across a nested 2:1 patch shall be invariant '
+                  'under distributed mesh partitioning.'
+  []
+
+  [amr_smooth_pulse_axial]
+    type = CSVDiff
+    input = amr_smooth_pulse.i
+    csvdiff = amr_smooth_pulse_axial.csv
+    cli_args = 'Outputs/file_base=amr_smooth_pulse_axial Outputs/execute_on=FINAL'
+    prereq = material_advection_amr_patch_constant
+    requirement = 'A smooth pulse shall cross both sides of a fixed nested 2:1 patch while every '
+                  'cell retains exact surface-vector closure and the boundary-corrected mass '
+                  'balance remains at the temporal truncation-error level.'
+    max_threads = 1
+  []
+
+  [amr_smooth_pulse_axial_distributed]
+    type = CSVDiff
+    input = amr_smooth_pulse.i
+    csvdiff = amr_smooth_pulse_axial.csv
+    cli_args = 'Mesh/parallel_type=distributed Outputs/file_base=amr_smooth_pulse_axial '
+               'Outputs/execute_on=FINAL'
+    prereq = amr_smooth_pulse_axial
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Axial smooth-pulse transport through fixed coarse-fine interfaces shall be '
+                  'invariant under distributed mesh partitioning.'
+  []
+
+  [amr_smooth_pulse_diagonal]
+    type = CSVDiff
+    input = amr_smooth_pulse.i
+    csvdiff = amr_smooth_pulse_diagonal.csv
+    cli_args = 'velocity_y=1 Outputs/file_base=amr_smooth_pulse_diagonal '
+               'Outputs/execute_on=FINAL'
+    prereq = amr_smooth_pulse_axial
+    requirement = 'A diagonally transported smooth pulse shall cross lower-left and upper-right '
+                  'corners of a nested 2:1 patch without losing geometric or mass conservation.'
+    max_threads = 1
+  []
+
+  [amr_smooth_pulse_diagonal_distributed]
+    type = CSVDiff
+    input = amr_smooth_pulse.i
+    csvdiff = amr_smooth_pulse_diagonal.csv
+    cli_args = 'Mesh/parallel_type=distributed velocity_y=1 '
+               'Outputs/file_base=amr_smooth_pulse_diagonal Outputs/execute_on=FINAL'
+    prereq = amr_smooth_pulse_diagonal
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Diagonal smooth-pulse transport through coarse-fine patch corners shall be '
+                  'invariant under distributed mesh partitioning.'
+  []
+
+  [amr_dynamic_pulse_axial]
+    type = CSVDiff
+    input = amr_smooth_pulse.i
+    csvdiff = amr_dynamic_pulse_axial.csv
+    cli_args = 'Adaptivity/initial_marker=moving_pulse Adaptivity/marker=moving_pulse '
+               'Adaptivity/cycles_per_step=1 Outputs/file_base=amr_dynamic_pulse_axial '
+               'Outputs/execute_on=FINAL'
+    prereq = amr_smooth_pulse_axial
+    requirement = 'Runtime refinement and coarsening shall track an axially transported pulse '
+                  'without introducing a mesh-change mass jump or geometric closure error.'
+    max_threads = 1
+  []
+
+  [amr_dynamic_pulse_axial_distributed]
+    type = CSVDiff
+    input = amr_smooth_pulse.i
+    csvdiff = amr_dynamic_pulse_axial.csv
+    cli_args = 'Mesh/parallel_type=distributed Adaptivity/initial_marker=moving_pulse '
+               'Adaptivity/marker=moving_pulse Adaptivity/cycles_per_step=1 '
+               'Outputs/file_base=amr_dynamic_pulse_axial Outputs/execute_on=FINAL'
+    prereq = amr_dynamic_pulse_axial
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Dynamic axial pulse refinement and coarsening shall be invariant under '
+                  'distributed mesh partitioning.'
+  []
+
+  [amr_dynamic_pulse_diagonal]
+    type = CSVDiff
+    input = amr_smooth_pulse.i
+    csvdiff = amr_dynamic_pulse_diagonal.csv
+    cli_args = 'velocity_y=1 Adaptivity/initial_marker=moving_pulse '
+               'Adaptivity/marker=moving_pulse Adaptivity/cycles_per_step=1 '
+               'Outputs/file_base=amr_dynamic_pulse_diagonal Outputs/execute_on=FINAL'
+    prereq = amr_smooth_pulse_diagonal
+    requirement = 'Runtime refinement and coarsening shall track a diagonal pulse through '
+                  'coarse-fine corners without a mesh-change mass jump or closure error.'
+    max_threads = 1
+  []
+
+  [amr_dynamic_pulse_diagonal_distributed]
+    type = CSVDiff
+    input = amr_smooth_pulse.i
+    csvdiff = amr_dynamic_pulse_diagonal.csv
+    cli_args = 'Mesh/parallel_type=distributed velocity_y=1 '
+               'Adaptivity/initial_marker=moving_pulse Adaptivity/marker=moving_pulse '
+               'Adaptivity/cycles_per_step=1 Outputs/file_base=amr_dynamic_pulse_diagonal '
+               'Outputs/execute_on=FINAL'
+    prereq = amr_dynamic_pulse_diagonal
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Dynamic diagonal pulse refinement and coarsening shall be invariant under '
+                  'distributed mesh partitioning.'
+  []
+
   [mass_conserved_translation]
     type = CSVDiff
     input = mass_conserved_translation.i
@@ -71,6 +271,88 @@
                   'regularized material fraction and conserve its material mass through a '
                   'uniform interface correction.'
     max_threads = 1
+  []
+
+  [clsvof_planar_reconstruction]
+    type = CSVDiff
+    input = clsvof_planar_reconstruction.i
+    csvdiff = clsvof_planar_reconstruction.csv
+    requirement = 'The coupled VOF-level-set corrector shall reconstruct the local PLIC line from '
+                  'the conservative cell fraction and restore its signed-distance field without '
+                  'changing VOF volume.'
+    max_threads = 1
+  []
+
+  [clsvof_planar_reconstruction_distributed]
+    type = CSVDiff
+    input = clsvof_planar_reconstruction.i
+    csvdiff = clsvof_planar_reconstruction.csv
+    cli_args = 'Mesh/parallel_type=distributed Outputs/exodus=false'
+    prereq = clsvof_planar_reconstruction
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'The coupled VOF-level-set PLIC reconstruction shall reproduce the same '
+                  'signed-distance field when the interface crosses MPI partitions.'
+  []
+
+  [clsvof_skewed_planar_reconstruction]
+    type = CSVDiff
+    input = clsvof_skewed_planar_reconstruction.i
+    csvdiff = clsvof_skewed_planar_reconstruction.csv
+    requirement = 'The coupled VOF-level-set corrector shall reconstruct geometric signed '
+                  'distance and preserve the PLIC volume on a non-axis-aligned convex '
+                  'quadrilateral mesh.'
+    max_threads = 1
+  []
+
+  [clsvof_adaptive_plane]
+    type = CSVDiff
+    input = clsvof_adaptive_circle.i
+    csvdiff = clsvof_adaptive_plane.csv
+    cli_args = 'Functions/exact_level_set/expression=0.53-x '
+               'Outputs/file_base=clsvof_adaptive_plane'
+    requirement = 'Coupled VOF-level-set refinement shall exactly preserve a planar PLIC '
+                  'interface and its material volume.'
+    max_threads = 1
+  []
+
+  [clsvof_adaptive_plane_distributed]
+    type = CSVDiff
+    input = clsvof_adaptive_circle.i
+    csvdiff = clsvof_adaptive_plane.csv
+    cli_args = 'Mesh/parallel_type=distributed '
+               'Functions/exact_level_set/expression=0.53-x '
+               'Outputs/file_base=clsvof_adaptive_plane'
+    prereq = clsvof_adaptive_plane
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Planar parent-PLIC child transfer shall remain exact across distributed AMR '
+                  'partitions.'
+  []
+
+  [clsvof_adaptive_circle]
+    type = CSVDiff
+    input = clsvof_adaptive_circle.i
+    csvdiff = clsvof_adaptive_circle.csv
+    requirement = 'The coupled VOF-level-set corrector shall rebuild geometric signed-distance '
+                  'states from the conservatively transferred VOF fraction after interface-driven '
+                  'mesh refinement.'
+    max_threads = 1
+  []
+
+  [clsvof_adaptive_circle_distributed]
+    type = CSVDiff
+    input = clsvof_adaptive_circle.i
+    csvdiff = clsvof_adaptive_circle.csv
+    cli_args = 'Mesh/parallel_type=distributed'
+    prereq = clsvof_adaptive_circle
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'The conservative parent-PLIC child-fraction transfer and coupled level-set '
+                  'reconstruction shall remain identical across distributed AMR partitions.'
   []
 
   [redistance_distorted_plane]
@@ -169,6 +451,94 @@
                   'children and projected gradient histories cross MPI partitions.'
   []
 
+  [conservative_prolongation_constant]
+    type = CSVDiff
+    input = conservative_prolongation_affine.i
+    csvdiff = conservative_prolongation_constant.csv
+    cli_args = 'Functions/affine/expression=3.25 '
+               'Outputs/file_base=conservative_prolongation_constant Outputs/exodus=false'
+    prereq = conservative_prolongation_affine
+    requirement = 'The level-set interface marker shall preserve a constant finite-volume field '
+                  'and its integral exactly while refining every cell.'
+    max_threads = 1
+  []
+
+  [conservative_prolongation_constant_distributed]
+    type = CSVDiff
+    input = conservative_prolongation_affine.i
+    csvdiff = conservative_prolongation_constant.csv
+    cli_args = 'Mesh/parallel_type=distributed Functions/affine/expression=3.25 '
+               'Outputs/file_base=conservative_prolongation_constant Outputs/exodus=false'
+    prereq = conservative_prolongation_constant
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Constant conservative FV prolongation shall be invariant under distributed '
+                  'mesh partitioning.'
+  []
+
+  [conservative_restriction_affine]
+    type = CSVDiff
+    input = conservative_prolongation_affine.i
+    csvdiff = conservative_restriction_affine.csv
+    cli_args = 'Mesh/uniform_refine=1 Functions/affine/expression=10+x+2*y '
+               'Adaptivity/Markers/interface_band/refine_band_cells=0.01 '
+               'Adaptivity/Markers/interface_band/coarsen_band_cells=0.1 '
+               'Outputs/file_base=conservative_restriction_affine Outputs/exodus=false'
+    prereq = conservative_prolongation_affine
+    requirement = 'Finite-volume restriction shall recover the exact affine parent-cell averages '
+                  'and preserve the field integral while coarsening every sibling family.'
+    max_threads = 1
+  []
+
+  [conservative_restriction_affine_distributed]
+    type = CSVDiff
+    input = conservative_prolongation_affine.i
+    csvdiff = conservative_restriction_affine.csv
+    cli_args = 'Mesh/parallel_type=distributed Mesh/uniform_refine=1 '
+               'Functions/affine/expression=10+x+2*y '
+               'Adaptivity/Markers/interface_band/refine_band_cells=0.01 '
+               'Adaptivity/Markers/interface_band/coarsen_band_cells=0.1 '
+               'Outputs/file_base=conservative_restriction_affine Outputs/exodus=false'
+    prereq = conservative_restriction_affine
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Exact affine finite-volume restriction shall be invariant under distributed '
+                  'mesh partitioning.'
+  []
+
+  [conservative_restriction_constant]
+    type = CSVDiff
+    input = conservative_prolongation_affine.i
+    csvdiff = conservative_restriction_constant.csv
+    cli_args = 'Mesh/uniform_refine=1 Functions/affine/expression=3.25 '
+               'Adaptivity/Markers/interface_band/refine_band_cells=0.01 '
+               'Adaptivity/Markers/interface_band/coarsen_band_cells=0.1 '
+               'Outputs/file_base=conservative_restriction_constant Outputs/exodus=false'
+    prereq = conservative_restriction_affine
+    requirement = 'Finite-volume restriction shall preserve a constant field and its integral '
+                  'exactly while coarsening every sibling family.'
+    max_threads = 1
+  []
+
+  [conservative_restriction_constant_distributed]
+    type = CSVDiff
+    input = conservative_prolongation_affine.i
+    csvdiff = conservative_restriction_constant.csv
+    cli_args = 'Mesh/parallel_type=distributed Mesh/uniform_refine=1 '
+               'Functions/affine/expression=3.25 '
+               'Adaptivity/Markers/interface_band/refine_band_cells=0.01 '
+               'Adaptivity/Markers/interface_band/coarsen_band_cells=0.1 '
+               'Outputs/file_base=conservative_restriction_constant Outputs/exodus=false'
+    prereq = conservative_restriction_constant
+    min_parallel = 2
+    max_parallel = 2
+    max_threads = 1
+    requirement = 'Constant finite-volume restriction shall be invariant under distributed mesh '
+                  'partitioning.'
+  []
+
   [conservative_indicator_remap]
     type = CSVDiff
     input = conservative_indicator_remap.i
@@ -242,5 +612,81 @@
     max_threads = 1
     requirement = 'The linear-FV level-set interface marker shall produce the same adaptive mesh '
                   'when face neighbors are distributed between two MPI ranks.'
+  []
+
+  [geometric_clsvof_hysing_smoke]
+    type = CSVDiff
+    input = ../../../../../examples/rising-bubble/hysing_level_set_case1.i
+    csvdiff = geometric_clsvof_hysing_smoke.csv
+    cli_args = 'Nx=16 Ny=32 amr_levels=0 end_time=0.00390625 Adaptivity/cycles_per_step=0 '
+               'Outputs/file_base=geometric_clsvof_hysing_smoke Outputs/exodus=false'
+    requirement = 'The opt-in geometric CLSVOF path shall advance the coupled volume fraction '
+                  'and level set through PIMPLE while preserving bubble volume and publishing '
+                  'the consistent phase and density face fluxes.'
+    max_threads = 1
+    max_parallel = 1
+  []
+
+  [geometric_clsvof_hysing_amr_smoke]
+    type = CSVDiff
+    input = ../../../../../examples/rising-bubble/hysing_level_set_case1.i
+    csvdiff = geometric_clsvof_hysing_amr_smoke.csv
+    cli_args = 'Nx=16 Ny=32 amr_levels=1 end_time=0.01171875 '
+               'Adaptivity/Markers/interface_band/coarsen_band_cells=2.1 '
+               'Outputs/file_base=geometric_clsvof_hysing_amr_smoke Outputs/exodus=false'
+    requirement = 'Geometric CLSVOF shall preserve volume through parent-PLIC refinement, '
+                  'coarse/fine transport, and conservative child-to-parent restriction.'
+    max_threads = 1
+    max_parallel = 1
+  []
+
+  [geometric_clsvof_hysing_amr_mpi]
+    type = CSVDiff
+    input = ../../../../../examples/rising-bubble/hysing_level_set_case1.i
+    csvdiff = geometric_clsvof_hysing_amr_mpi.csv
+    cli_args = 'Mesh/parallel_type=distributed Nx=16 Ny=32 amr_levels=1 end_time=0.01171875 '
+               'Adaptivity/Markers/interface_band/coarsen_band_cells=2.1 '
+               'Outputs/file_base=geometric_clsvof_hysing_amr_mpi Outputs/exodus=false'
+    requirement = 'Distributed geometric CLSVOF shall exchange one donor-owned flux across each '
+                  'partition face while preserving bubble volume through refinement and coarsening.'
+    max_threads = 1
+    min_parallel = 2
+    max_parallel = 2
+  []
+
+  [geometric_clsvof_outflow]
+    type = CSVDiff
+    input = geometric_clsvof_outflow.i
+    csvdiff = geometric_clsvof_outflow.csv
+    cli_args = 'Mesh/parallel_type=distributed Outputs/file_base=geometric_clsvof_outflow'
+    requirement = 'Distributed geometric CLSVOF shall use the interior PLIC reconstruction for '
+                  'a nonzero zero-gradient outflow and publish its phase and volume fluxes.'
+    max_threads = 1
+    min_parallel = 2
+    max_parallel = 2
+  []
+
+  [geometric_clsvof_inflow]
+    type = CSVDiff
+    input = geometric_clsvof_outflow.i
+    csvdiff = geometric_clsvof_inflow.csv
+    cli_args = 'Mesh/parallel_type=distributed divergence=-0.1 '
+               'Outputs/file_base=geometric_clsvof_inflow'
+    requirement = 'Distributed geometric CLSVOF shall transport prescribed incoming volume '
+                  'fraction and level set through a boundary backflow.'
+    max_threads = 1
+    min_parallel = 2
+    max_parallel = 2
+  []
+
+  [geometric_clsvof_inflow_bounded]
+    type = RunException
+    input = geometric_clsvof_outflow.i
+    cli_args = 'divergence=-0.1 Functions/inflow_volume_fraction/value=1.1 Outputs/csv=false'
+    expect_err = 'prescribed inflow volume fraction 1.1 is outside \[0, 1\]'
+    requirement = 'Geometric CLSVOF shall reject an incoming volume fraction outside its physical '
+                  'bounds.'
+    max_threads = 1
+    max_parallel = 1
   []
 []

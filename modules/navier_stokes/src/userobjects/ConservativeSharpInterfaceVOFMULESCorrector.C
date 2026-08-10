@@ -928,6 +928,10 @@ ConservativeSharpInterfaceVOFMULESCorrector::reportDiagnostics(
                  maximum_alpha,
                  ", tolerance=",
                  _boundedness_tolerance,
+                 ", lower violation=",
+                 std::max(0.0, alpha_min - minimum_alpha),
+                 ", upper violation=",
+                 std::max(0.0, maximum_alpha - alpha_max),
                  ", max |div(phi)-Sp|=",
                  maximum_divergence_mismatch,
                  ", max dt*max(Sp,0)=",
@@ -1504,9 +1508,6 @@ ConservativeSharpInterfaceVOFMULESCorrector::applyCorrection(const Real dt,
       {
         const auto & data = face_corrections[i];
         const Real flux = alpha_flux(i);
-        if (std::abs(flux) < libMesh::TOLERANCE)
-          continue;
-
         net_flux[data.elem_dof] += flux;
         if (data.has_neighbor)
           net_flux[data.neighbor_dof] -= flux;

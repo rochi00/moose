@@ -22,6 +22,7 @@
 
 class ConservativeSharpInterfaceRhieChowMassFlux;
 class ConservativeSharpInterfaceVOFMULESCorrector;
+class ConservativeGeometricCLSVOFAdvector;
 class MassConservedLevelSetCorrector;
 class LowMachDivergenceSource;
 class LowMachEnthalpyNewtonState;
@@ -77,7 +78,8 @@ private:
   bool startupPressureInitializationEnabled() const;
   bool shouldRunStartupInitialization() const;
   bool solvesVolumeFraction() const;
-  void initializeStartupPressureField(const SolverParams & solver_params);
+  void initializeStartupPressureField(const SolverParams & solver_params,
+                                      bool force_post_mesh_projection);
   void resetVOFTransportStateForNewSolve() const;
   void initializeConsistentStartupState();
   void captureLowMachOuterState();
@@ -121,9 +123,19 @@ private:
                                const Real subcycle_dt,
                                const Real global_dt,
                                const Real global_time_old);
+  std::pair<unsigned int, Real>
+  runGeometricCLSVOFTransport(ConservativeGeometricCLSVOFAdvector & advector,
+                              unsigned int num_subcycles,
+                              Real subcycle_dt,
+                              Real global_dt,
+                              Real global_time_old);
   void finalizeVolumeFractionTransportState();
   ConservativeSharpInterfaceVOFMULESCorrector *
   sharpInterfaceVOFCorrector(const SolverSystemName & system_name) const;
+  ConservativeGeometricCLSVOFAdvector *
+  geometricCLSVOFAdvector(const SolverSystemName & system_name) const;
+  ConservativeGeometricCLSVOFAdvector *
+  geometricCLSVOFAdvectorForLevelSet(const SolverSystemName & system_name) const;
   MassConservedLevelSetCorrector *
   massConservedLevelSetCorrector(const SolverSystemName & system_name) const;
 

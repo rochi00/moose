@@ -137,7 +137,9 @@ PIMPLESolve::storePressurePreviousOuterIterationState()
   auto & pressure_current_solution = *(_pressure_system.system().current_local_solution.get());
   pressure_current_solution.close();
 
-  if (!_pressure_previous_outer_solution)
+  if (!_pressure_previous_outer_solution ||
+      _pressure_previous_outer_solution->size() != pressure_current_solution.size() ||
+      _pressure_previous_outer_solution->local_size() != pressure_current_solution.local_size())
     _pressure_previous_outer_solution = pressure_current_solution.zero_clone();
 
   *_pressure_previous_outer_solution = pressure_current_solution;

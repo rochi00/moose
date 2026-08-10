@@ -12,6 +12,7 @@
 #include "GeneralUserObject.h"
 #include "MooseLinearVariableFV.h"
 #include "NonADFunctorInterface.h"
+#include "PLICGeometry.h"
 
 #include <array>
 #include <unordered_map>
@@ -22,8 +23,9 @@ class ElemInfo;
 
 /**
  * Restores a transported level set to signed distance with an explicit second-order TVD
- * Runge-Kutta method and applies a uniform shift so its regularized-Heaviside material mass equals
- * the conserved reference mass captured before the first correction.
+ * Runge-Kutta method. It either applies a uniform shift so its regularized-Heaviside material mass
+ * equals the conserved reference mass, or computes geometric signed distance from a coupled VOF
+ * PLIC interface.
  *
  * A uniform shift leaves grad(phi), normals, and curvature unchanged. Weighting the Heaviside by
  * the material phase density conserves mass while allowing the represented material volume to
@@ -46,11 +48,17 @@ public:
   Real correct();
   Real correctMassOnly();
   void correctAfterMeshChange();
+  Real plicPerimeter() const;
 
   const SolverSystemName & systemName() const { return _system_name; }
   const VariableName & variableName() const { return _variable_name; }
   const MooseFunctorName & materialFractionName() const { return _material_fraction_name; }
   const MooseFunctorName & volumetricFaceFluxName() const { return _volumetric_face_flux_name; }
+  const MooseFunctorName & coupledVolumeFractionName() const
+  {
+    return _coupled_volume_fraction_name;
+  }
+  bool usesCoupledVolumeFraction() const { return _coupled_volume_fraction != nullptr; }
   Real normalizedUpdate() const { return _last_normalized_update; }
 
 protected:
@@ -78,6 +86,7 @@ protected:
   Real massConservingShift(Real target_mass, Real uncorrected_mass) const;
   Real redistance(const Moose::StateArg & state = Moose::currentState());
   void buildRedistanceStencils();
+  void buildCoupledReconstructionCells();
   const CellStencil & stencil(const ElemInfo & elem_info) const;
   const DirectionalStencil &
   direction(const ElemInfo & elem_info, unsigned int axis, bool positive) const;
@@ -103,6 +112,8 @@ protected:
                           const LevelSetValues & values,
                           const LevelSetValues & initial_values) const;
   Real localPseudoTimeStep(const ElemInfo & elem_info, const LevelSetValues & initial_values) const;
+  NS::PLIC::PlaneMap plicPlanes(const Moose::StateArg & state) const;
+  void reconstructFromCoupledVolumeFraction(const Moose::StateArg & state = Moose::currentState());
   void synchronizeLevelSet(LevelSetValues & values, const Moose::StateArg & state);
   void applyShift(Real shift, const Moose::StateArg & state = Moose::currentState());
   void restoreCurrentSolution();
@@ -111,6 +122,7 @@ protected:
   const VariableName _variable_name;
   const MooseFunctorName _material_fraction_name;
   const MooseFunctorName _volumetric_face_flux_name;
+  const MooseFunctorName _coupled_volume_fraction_name;
   const Real _interface_width;
   const Real _relative_tolerance;
   const unsigned int _maximum_iterations;
@@ -123,11 +135,13 @@ protected:
   const unsigned int _system_number;
   const unsigned int _variable_number;
   const Moose::Functor<Real> & _material_density;
+  const Moose::Functor<Real> * const _coupled_volume_fraction;
 
   std::unordered_map<dof_id_type, CellStencil> _redistance_stencils;
   std::unordered_map<dof_id_type, const ElemInfo *> _redistance_value_cells;
   std::vector<const ElemInfo *> _owned_redistance_cells;
   Real _minimum_grid_spacing = 0.0;
   Real _last_normalized_update = 0.0;
+  Real _plic_perimeter = -1.0;
   bool _correcting_after_mesh_change = false;
 };
