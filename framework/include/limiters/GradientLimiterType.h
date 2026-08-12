@@ -24,7 +24,10 @@ enum class GradientLimiterType : int
   /// No gradient limiting.
   None = -1,
   /// Venkatakrishnan limiter (smooth, multidimensional).
-  Venkatakrishnan = 0
+  Venkatakrishnan = 0,
+  /// Michalak & Ollivier-Gooch accuracy-preserving limiter with extended (vertex-neighbor)
+  /// bounds and a smooth-extremum deactivation switch.
+  MichalakOllivierGooch = 1
 };
 }
 }

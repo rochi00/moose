@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "GradientLimiterType.h"
 #include "LinearFVFluxKernel.h"
 
 class RhieChowMassFlux;
@@ -68,6 +69,9 @@ protected:
 
   /// Interpolation method for the advected field.
   Moose::FV::InterpMethod _advected_interp_method;
+
+  /// Gradient limiter used by the geometry-aware MUSCL reconstruction.
+  Moose::FV::GradientLimiterType _muscl_gradient_limiter;
 
   /// Face interpolation coefficients multiplying the element and neighbor values.
   std::pair<Real, Real> _advected_interp_coeffs;

@@ -1,4 +1,0 @@
-time,active_elements,level_set_l2_error,vof_volume,vof_volume_relative_change
-0,256,0,0.53,0
-0.01,256,0,0.53,0
-0.02,448,0,0.53,8.3790416952842e-16

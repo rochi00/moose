@@ -273,87 +273,12 @@
     max_threads = 1
   []
 
-  [clsvof_planar_reconstruction]
-    type = CSVDiff
-    input = clsvof_planar_reconstruction.i
-    csvdiff = clsvof_planar_reconstruction.csv
-    requirement = 'The coupled VOF-level-set corrector shall reconstruct the local PLIC line from '
-                  'the conservative cell fraction and restore its signed-distance field without '
-                  'changing VOF volume.'
-    max_threads = 1
-  []
 
-  [clsvof_planar_reconstruction_distributed]
-    type = CSVDiff
-    input = clsvof_planar_reconstruction.i
-    csvdiff = clsvof_planar_reconstruction.csv
-    cli_args = 'Mesh/parallel_type=distributed Outputs/exodus=false'
-    prereq = clsvof_planar_reconstruction
-    min_parallel = 2
-    max_parallel = 2
-    max_threads = 1
-    requirement = 'The coupled VOF-level-set PLIC reconstruction shall reproduce the same '
-                  'signed-distance field when the interface crosses MPI partitions.'
-  []
 
-  [clsvof_skewed_planar_reconstruction]
-    type = CSVDiff
-    input = clsvof_skewed_planar_reconstruction.i
-    csvdiff = clsvof_skewed_planar_reconstruction.csv
-    requirement = 'The coupled VOF-level-set corrector shall reconstruct geometric signed '
-                  'distance and preserve the PLIC volume on a non-axis-aligned convex '
-                  'quadrilateral mesh.'
-    max_threads = 1
-  []
 
-  [clsvof_adaptive_plane]
-    type = CSVDiff
-    input = clsvof_adaptive_circle.i
-    csvdiff = clsvof_adaptive_plane.csv
-    cli_args = 'Functions/exact_level_set/expression=0.53-x '
-               'Outputs/file_base=clsvof_adaptive_plane'
-    requirement = 'Coupled VOF-level-set refinement shall exactly preserve a planar PLIC '
-                  'interface and its material volume.'
-    max_threads = 1
-  []
 
-  [clsvof_adaptive_plane_distributed]
-    type = CSVDiff
-    input = clsvof_adaptive_circle.i
-    csvdiff = clsvof_adaptive_plane.csv
-    cli_args = 'Mesh/parallel_type=distributed '
-               'Functions/exact_level_set/expression=0.53-x '
-               'Outputs/file_base=clsvof_adaptive_plane'
-    prereq = clsvof_adaptive_plane
-    min_parallel = 2
-    max_parallel = 2
-    max_threads = 1
-    requirement = 'Planar parent-PLIC child transfer shall remain exact across distributed AMR '
-                  'partitions.'
-  []
 
-  [clsvof_adaptive_circle]
-    type = CSVDiff
-    input = clsvof_adaptive_circle.i
-    csvdiff = clsvof_adaptive_circle.csv
-    requirement = 'The coupled VOF-level-set corrector shall rebuild geometric signed-distance '
-                  'states from the conservatively transferred VOF fraction after interface-driven '
-                  'mesh refinement.'
-    max_threads = 1
-  []
 
-  [clsvof_adaptive_circle_distributed]
-    type = CSVDiff
-    input = clsvof_adaptive_circle.i
-    csvdiff = clsvof_adaptive_circle.csv
-    cli_args = 'Mesh/parallel_type=distributed'
-    prereq = clsvof_adaptive_circle
-    min_parallel = 2
-    max_parallel = 2
-    max_threads = 1
-    requirement = 'The conservative parent-PLIC child-fraction transfer and coupled level-set '
-                  'reconstruction shall remain identical across distributed AMR partitions.'
-  []
 
   [redistance_distorted_plane]
     type = CSVDiff
@@ -614,79 +539,9 @@
                   'when face neighbors are distributed between two MPI ranks.'
   []
 
-  [geometric_clsvof_hysing_smoke]
-    type = CSVDiff
-    input = ../../../../../examples/rising-bubble/hysing_level_set_case1.i
-    csvdiff = geometric_clsvof_hysing_smoke.csv
-    cli_args = 'Nx=16 Ny=32 amr_levels=0 end_time=0.00390625 Adaptivity/cycles_per_step=0 '
-               'Outputs/file_base=geometric_clsvof_hysing_smoke Outputs/exodus=false'
-    requirement = 'The opt-in geometric CLSVOF path shall advance the coupled volume fraction '
-                  'and level set through PIMPLE while preserving bubble volume and publishing '
-                  'the consistent phase and density face fluxes.'
-    max_threads = 1
-    max_parallel = 1
-  []
 
-  [geometric_clsvof_hysing_amr_smoke]
-    type = CSVDiff
-    input = ../../../../../examples/rising-bubble/hysing_level_set_case1.i
-    csvdiff = geometric_clsvof_hysing_amr_smoke.csv
-    cli_args = 'Nx=16 Ny=32 amr_levels=1 end_time=0.01171875 '
-               'Adaptivity/Markers/interface_band/coarsen_band_cells=2.1 '
-               'Outputs/file_base=geometric_clsvof_hysing_amr_smoke Outputs/exodus=false'
-    requirement = 'Geometric CLSVOF shall preserve volume through parent-PLIC refinement, '
-                  'coarse/fine transport, and conservative child-to-parent restriction.'
-    max_threads = 1
-    max_parallel = 1
-  []
 
-  [geometric_clsvof_hysing_amr_mpi]
-    type = CSVDiff
-    input = ../../../../../examples/rising-bubble/hysing_level_set_case1.i
-    csvdiff = geometric_clsvof_hysing_amr_mpi.csv
-    cli_args = 'Mesh/parallel_type=distributed Nx=16 Ny=32 amr_levels=1 end_time=0.01171875 '
-               'Adaptivity/Markers/interface_band/coarsen_band_cells=2.1 '
-               'Outputs/file_base=geometric_clsvof_hysing_amr_mpi Outputs/exodus=false'
-    requirement = 'Distributed geometric CLSVOF shall exchange one donor-owned flux across each '
-                  'partition face while preserving bubble volume through refinement and coarsening.'
-    max_threads = 1
-    min_parallel = 2
-    max_parallel = 2
-  []
 
-  [geometric_clsvof_outflow]
-    type = CSVDiff
-    input = geometric_clsvof_outflow.i
-    csvdiff = geometric_clsvof_outflow.csv
-    cli_args = 'Mesh/parallel_type=distributed Outputs/file_base=geometric_clsvof_outflow'
-    requirement = 'Distributed geometric CLSVOF shall use the interior PLIC reconstruction for '
-                  'a nonzero zero-gradient outflow and publish its phase and volume fluxes.'
-    max_threads = 1
-    min_parallel = 2
-    max_parallel = 2
-  []
 
-  [geometric_clsvof_inflow]
-    type = CSVDiff
-    input = geometric_clsvof_outflow.i
-    csvdiff = geometric_clsvof_inflow.csv
-    cli_args = 'Mesh/parallel_type=distributed divergence=-0.1 '
-               'Outputs/file_base=geometric_clsvof_inflow'
-    requirement = 'Distributed geometric CLSVOF shall transport prescribed incoming volume '
-                  'fraction and level set through a boundary backflow.'
-    max_threads = 1
-    min_parallel = 2
-    max_parallel = 2
-  []
 
-  [geometric_clsvof_inflow_bounded]
-    type = RunException
-    input = geometric_clsvof_outflow.i
-    cli_args = 'divergence=-0.1 Functions/inflow_volume_fraction/value=1.1 Outputs/csv=false'
-    expect_err = 'prescribed inflow volume fraction 1.1 is outside \[0, 1\]'
-    requirement = 'Geometric CLSVOF shall reject an incoming volume fraction outside its physical '
-                  'bounds.'
-    max_threads = 1
-    max_parallel = 1
-  []
 []

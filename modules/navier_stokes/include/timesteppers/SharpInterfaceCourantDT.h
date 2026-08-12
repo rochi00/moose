@@ -24,6 +24,8 @@ protected:
   const Real _initial_dt;
   const Real _growth_factor;
   const Real _max_dt;
+  const Moose::Functor<Real> * const _interface_fraction;
+  const Real _interface_fraction_band;
   const Moose::Functor<Real> * const _liquid_fraction;
   const Real _max_liquid_fraction_change;
 };

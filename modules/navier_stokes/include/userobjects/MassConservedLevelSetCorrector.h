@@ -12,7 +12,6 @@
 #include "GeneralUserObject.h"
 #include "MooseLinearVariableFV.h"
 #include "NonADFunctorInterface.h"
-#include "PLICGeometry.h"
 
 #include <array>
 #include <unordered_map>
@@ -25,7 +24,7 @@ class ElemInfo;
  * Restores a transported level set to signed distance with an explicit second-order TVD
  * Runge-Kutta method. It either applies a uniform shift so its regularized-Heaviside material mass
  * equals the conserved reference mass, or computes geometric signed distance from a coupled VOF
- * PLIC interface.
+ * alpha = 1/2 contour of a coupled volume fraction (seeded S-CLSVOF mode).
  *
  * A uniform shift leaves grad(phi), normals, and curvature unchanged. Weighting the Heaviside by
  * the material phase density conserves mass while allowing the represented material volume to
@@ -48,7 +47,6 @@ public:
   Real correct();
   Real correctMassOnly();
   void correctAfterMeshChange();
-  Real plicPerimeter() const;
 
   const SolverSystemName & systemName() const { return _system_name; }
   const VariableName & variableName() const { return _variable_name; }
@@ -112,8 +110,11 @@ protected:
                           const LevelSetValues & values,
                           const LevelSetValues & initial_values) const;
   Real localPseudoTimeStep(const ElemInfo & elem_info, const LevelSetValues & initial_values) const;
-  NS::PLIC::PlaneMap plicPlanes(const Moose::StateArg & state) const;
-  void reconstructFromCoupledVolumeFraction(const Moose::StateArg & state = Moose::currentState());
+  /// Algebraically seed the level set from the coupled volume fraction,
+  /// psi = (2*alpha - 1) * 2 * interface_width (S-CLSVOF, Albadawi et al. 2013); the
+  /// subsequent redistance restores signed distance with the zero crossing anchored on
+  /// the alpha = 1/2 contour.
+  void seedFromCoupledVolumeFraction(const Moose::StateArg & state = Moose::currentState());
   void synchronizeLevelSet(LevelSetValues & values, const Moose::StateArg & state);
   void applyShift(Real shift, const Moose::StateArg & state = Moose::currentState());
   void restoreCurrentSolution();
@@ -127,6 +128,9 @@ protected:
   const Real _relative_tolerance;
   const unsigned int _maximum_iterations;
   const unsigned int _redistance_iterations;
+  /// Whether the level set is algebraically re-seeded from the coupled volume fraction and
+  /// redistanced instead of geometrically reconstructed from PLIC segments
+  const bool _seed_from_volume_fraction;
   const bool _report;
   Real & _conserved_mass;
 
@@ -142,6 +146,5 @@ protected:
   std::vector<const ElemInfo *> _owned_redistance_cells;
   Real _minimum_grid_spacing = 0.0;
   Real _last_normalized_update = 0.0;
-  Real _plic_perimeter = -1.0;
   bool _correcting_after_mesh_change = false;
 };

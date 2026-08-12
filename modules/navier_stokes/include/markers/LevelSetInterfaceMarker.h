@@ -10,7 +10,6 @@
 
 #include "Marker.h"
 #include "MooseLinearVariableFV.h"
-#include "PLICGeometry.h"
 
 #include <array>
 #include <vector>
@@ -74,5 +73,4 @@ protected:
   MassConservedLevelSetCorrector * const _level_set_corrector;
   std::vector<std::vector<libMesh::NumericVector<Number> *>> _prolongation_gradients;
   std::vector<libMesh::NumericVector<Number> *> _projected_material_fractions;
-  std::vector<NS::PLIC::PersistentPlaneMap> _prolongation_planes;
 };

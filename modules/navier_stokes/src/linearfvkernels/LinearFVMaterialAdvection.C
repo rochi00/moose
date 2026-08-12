@@ -35,6 +35,20 @@ LinearFVMaterialAdvection::validParams()
   params.addParam<MooseFunctorName>("v", "Advecting velocity in the y direction.");
   params.addParam<MooseFunctorName>("w", "Advecting velocity in the z direction.");
   params += Moose::FV::advectedInterpolationParameter();
+  MooseEnum muscl_gradient_limiter("venkatakrishnan mog", "venkatakrishnan");
+  params.addParam<MooseEnum>(
+      "muscl_gradient_limiter",
+      muscl_gradient_limiter,
+      "Gradient limiter used by the geometry-aware 'venkatakrishnan' MUSCL interpolation: "
+      "'venkatakrishnan' (epsilon-regularized) or 'mog' (Michalak-Ollivier-Gooch "
+      "accuracy-preserving limiter with extended bounds).");
+  // The extended (vertex-neighbor) bounds of the MOG limiter read solution values of point
+  // neighbors, which must therefore be both geometrically and algebraically ghosted.
+  params.addRelationshipManager("ElementPointNeighborLayers",
+                                Moose::RelationshipManagerType::GEOMETRIC |
+                                    Moose::RelationshipManagerType::ALGEBRAIC,
+                                [](const InputParameters &, InputParameters & rm_params)
+                                { rm_params.set<unsigned short>("layers") = 1; });
   return params;
 }
 
@@ -76,8 +90,17 @@ LinearFVMaterialAdvection::LinearFVMaterialAdvection(const InputParameters & par
     paramError("advected_interp_method",
                "LinearFVMaterialAdvection supports 'upwind', 'average', legacy bounded cubic "
                "'quick', and geometry-aware 'venkatakrishnan' MUSCL interpolation.");
+  _muscl_gradient_limiter = getParam<MooseEnum>("muscl_gradient_limiter") == "mog"
+                                ? Moose::FV::GradientLimiterType::MichalakOllivierGooch
+                                : Moose::FV::GradientLimiterType::Venkatakrishnan;
+  if (isParamSetByUser("muscl_gradient_limiter") &&
+      _advected_interp_method != Moose::FV::InterpMethod::Venkatakrishnan)
+    paramError("muscl_gradient_limiter",
+               "The MUSCL gradient limiter is only used by the 'venkatakrishnan' "
+               "advected_interp_method.");
+
   if (_advected_interp_method == Moose::FV::InterpMethod::Venkatakrishnan)
-    _var.computeCellGradients(Moose::FV::GradientLimiterType::Venkatakrishnan);
+    _var.computeCellGradients(_muscl_gradient_limiter);
   else if (_advected_interp_method == Moose::FV::InterpMethod::QUICK)
     _var.computeCellGradients();
 }
@@ -323,8 +346,7 @@ LinearFVMaterialAdvection::computeMUSCLFaceValue(const FaceInfo & face_info,
   const auto state = determineState();
   const auto * const upwind_info = upwind_is_elem ? face_info.elemInfo() : face_info.neighborInfo();
   const Real upwind_value = _var.getElemValue(*upwind_info, state);
-  const auto upwind_gradient =
-      _var.gradSln(*upwind_info, state, Moose::FV::GradientLimiterType::Venkatakrishnan);
+  const auto upwind_gradient = _var.gradSln(*upwind_info, state, _muscl_gradient_limiter);
 
   return upwind_value + upwind_gradient * (face_info.faceCentroid() - upwind_info->centroid());
 }

@@ -12,7 +12,6 @@
 #include "FEProblemBase.h"
 #include "LinearSystem.h"
 #include "MassConservedLevelSetCorrector.h"
-#include "PLICGeometry.h"
 #include "SubProblem.h"
 
 #include "libmesh/dense_matrix.h"
@@ -65,7 +64,8 @@ LevelSetInterfaceMarker::validParams()
       "coupled_volume_fraction_variable",
       "",
       "Optional conservative VOF variable prolonged to refined children by clipping the parent "
-      "PLIC plane. This must be supplied when adaptive reconstruction uses a coupled VOF-level-set "
+      "fraction prolonged to refined children by injection. This must be supplied when the "
+      "marker manages a coupled VOF-level-set "
       "corrector.");
   params.addRelationshipManager("ElementSideNeighborLayers",
                                 Moose::RelationshipManagerType::GEOMETRIC |
@@ -123,7 +123,7 @@ LevelSetInterfaceMarker::LevelSetInterfaceMarker(const InputParameters & paramet
       !_coupled_volume_fraction_variable)
     paramError("coupled_volume_fraction_variable",
                "Adaptive coupled VOF-level-set correction requires the conservative VOF variable "
-               "so refined children receive parent-PLIC fractions.");
+               "so refined children receive the parent fraction.");
   if (_level_set_corrector && _coupled_volume_fraction_variable &&
       _level_set_corrector->coupledVolumeFractionName() !=
           _coupled_volume_fraction_variable->name())
@@ -328,56 +328,6 @@ LevelSetInterfaceMarker::cacheProlongationGradients()
   for (auto * const vector : _projected_material_fractions)
     vector->close();
 
-  if (_coupled_volume_fraction_variable)
-  {
-    _prolongation_planes.resize(_prolongation_gradients.size());
-    for (const auto state : index_range(_prolongation_gradients))
-    {
-      const Moose::StateArg state_arg{cast_int<unsigned int>(state),
-                                      Moose::SolutionIterationType::Time};
-      std::vector<NS::PLIC::AdaptiveCell> cells;
-      cells.reserve(_mesh.getMesh().n_active_elem());
-      for (const auto * const elem : _mesh.getMesh().active_element_ptr_range())
-      {
-        if (!elem || !_level_set_variable.hasBlocks(elem->subdomain_id()))
-          continue;
-        const auto & elem_info = _mesh.elemInfo(elem->id());
-        cells.push_back({elem,
-                         _level_set_variable.getElemValue(elem_info, state_arg),
-                         _coupled_volume_fraction_variable->getElemValue(elem_info, state_arg)});
-      }
-      _prolongation_planes[state] = NS::PLIC::reconstructAdaptivePlanes(_mesh.getMesh(), cells, 60);
-
-      // Element IDs can be renumbered by distributed refinement. Unique IDs keep this cache valid
-      // across the mesh change where the planes are consumed.
-      std::vector<libMesh::unique_id_type> owned_plane_ids;
-      std::vector<Real> owned_plane_data;
-      for (const auto * const elem_info : _mesh.elemInfoVector())
-      {
-        const Elem * const elem = elem_info->elem();
-        if (!elem || elem->processor_id() != processor_id())
-          continue;
-        const auto plane_it = _prolongation_planes[state].find(elem->id());
-        if (plane_it == _prolongation_planes[state].end())
-          continue;
-        owned_plane_ids.push_back(elem->unique_id());
-        owned_plane_data.push_back(plane_it->second.normal(0));
-        owned_plane_data.push_back(plane_it->second.normal(1));
-        owned_plane_data.push_back(plane_it->second.offset);
-      }
-      _communicator.allgather(owned_plane_ids, false);
-      _communicator.allgather(owned_plane_data, false);
-      if (owned_plane_data.size() != 3 * owned_plane_ids.size())
-        mooseError(name(), ": received inconsistent adaptive PLIC plane data.");
-
-      _prolongation_planes[state].clear();
-      for (const auto plane : index_range(owned_plane_ids))
-        _prolongation_planes[state].emplace(
-            owned_plane_ids[plane],
-            NS::PLIC::Plane{{owned_plane_data[3 * plane], owned_plane_data[3 * plane + 1], 0.0},
-                            owned_plane_data[3 * plane + 2]});
-    }
-  }
 }
 
 void
@@ -562,61 +512,21 @@ LevelSetInterfaceMarker::prolongRefinedCells()
         conservative_shift = conservativeRefinementShift(child_values, parent_fraction);
       }
 
+      // Coupled fraction prolongation is plain injection: children inherit the parent
+      // fraction (exactly conservative for equal-volume children). The slaved level set
+      // is re-seeded from the fraction by the corrector after the mesh change.
       Real parent_alpha = 0.0;
-      Real plic_offset = 0.0;
-      RealVectorValue plic_normal;
-      bool mixed_parent = false;
       if (coupled_solution && _fe_problem.timeStep() > 0)
       {
         const auto & representative_info = _mesh.elemInfo(representative_child->id());
-        const dof_id_type level_set_dof =
-            representative_info.dofIndices()[_system_number][_variable_number];
         const dof_id_type coupled_dof =
             representative_info.dofIndices()[_coupled_system_number][_coupled_variable_number];
         parent_alpha = std::clamp((*coupled_solution)(coupled_dof), 0.0, 1.0);
-        mixed_parent = parent_alpha > 1e-12 && parent_alpha < 1.0 - 1e-12;
-        if (mixed_parent)
-        {
-          const Elem * plane_parent = parent;
-          auto plane_it = _prolongation_planes[state].find(plane_parent->unique_id());
-          while (plane_it == _prolongation_planes[state].end() && plane_parent->parent() &&
-                 plane_parent->parent() != remote_elem)
-          {
-            plane_parent = plane_parent->parent();
-            plane_it = _prolongation_planes[state].find(plane_parent->unique_id());
-          }
-          if (plane_it != _prolongation_planes[state].end())
-          {
-            plic_normal = plane_it->second.normal;
-            plic_offset = plane_it->second.offset;
-          }
-          else
-          {
-            for (const auto axis : make_range(dimension))
-              plic_normal(axis) = (*_prolongation_gradients[state][axis])(level_set_dof);
-            const Real magnitude = plic_normal.norm();
-            if (!std::isfinite(magnitude) || magnitude <= libMesh::TOLERANCE)
-              mooseError(name(),
-                         ": no transferred PLIC normal is available for recursively refined "
-                         "interfacial parent ",
-                         parent->id(),
-                         ".");
-            plic_normal /= magnitude;
-            std::vector<Point> parent_vertices;
-            parent_vertices.reserve(parent->n_vertices());
-            for (const auto vertex : make_range(parent->n_vertices()))
-              parent_vertices.push_back(parent->point(vertex));
-            plic_offset = NS::PLIC::planeOffset(plic_normal, parent_alpha, parent_vertices, 60);
-          }
-          _prolongation_planes[state][parent->unique_id()] = {plic_normal, plic_offset};
-        }
       }
 
       for (const auto child_index : make_range(parent->n_children()))
       {
         const auto * const child = parent->child_ptr(child_index);
-        if (mixed_parent && child && child != remote_elem)
-          _prolongation_planes[state][child->unique_id()] = {plic_normal, plic_offset};
         if (!child || child == remote_elem || !child->active() ||
             child->processor_id() != processor_id())
           continue;
@@ -624,34 +534,17 @@ LevelSetInterfaceMarker::prolongRefinedCells()
         const auto & child_info = _mesh.elemInfo(child->id());
         const dof_id_type dof = child_info.dofIndices()[_system_number][_variable_number];
         const Point offset = child_info.centroid() - parent_centroid;
-        Real reconstructed_value;
-        if (mixed_parent)
-          // The child VOF fraction below is clipped from this parent PLIC plane. Use the same
-          // plane for phi so the coupled fields retain one interface through refinement.
-          reconstructed_value = plic_normal * child_info.centroid() - plic_offset;
-        else
-        {
-          reconstructed_value = solution(dof);
-          for (const auto axis : make_range(dimension))
-            reconstructed_value += (*_prolongation_gradients[state][axis])(dof)*offset(axis);
-          reconstructed_value += conservative_shift;
-        }
+        Real reconstructed_value = solution(dof);
+        for (const auto axis : make_range(dimension))
+          reconstructed_value += (*_prolongation_gradients[state][axis])(dof)*offset(axis);
+        reconstructed_value += conservative_shift;
         solution.set(dof, reconstructed_value);
 
         if (coupled_solution && _fe_problem.timeStep() > 0)
         {
-          Real child_alpha = parent_alpha;
-          if (mixed_parent)
-          {
-            std::vector<Point> child_vertices;
-            child_vertices.reserve(child->n_vertices());
-            for (const auto vertex : make_range(child->n_vertices()))
-              child_vertices.push_back(child->point(vertex));
-            child_alpha = NS::PLIC::positiveFraction(plic_normal, plic_offset, child_vertices);
-          }
           const dof_id_type coupled_dof =
               child_info.dofIndices()[_coupled_system_number][_coupled_variable_number];
-          coupled_solution->set(coupled_dof, child_alpha);
+          coupled_solution->set(coupled_dof, parent_alpha);
         }
       }
     }

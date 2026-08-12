@@ -14,7 +14,9 @@
 #include "MooseLinearVariableFV.h"
 #include "GradientLimiterType.h"
 
+#include <map>
 #include <unordered_set>
+#include <vector>
 
 // libmesh
 #include "libmesh/elem_range.h"
@@ -99,4 +101,10 @@ protected:
 
   /// Reference to the temporary limited gradient storage
   std::vector<std::unique_ptr<NumericVector<Number>>> & _temporary_limited_gradient;
+
+  /// Node id -> active semilocal element ids, used to extend the limiter bounds to
+  /// vertex neighbors (the MOGE extended-bounds variant of the limiter). Fetched once
+  /// on the main thread in the primary constructor so worker threads never trigger the
+  /// lazy map construction.
+  const std::map<dof_id_type, std::vector<dof_id_type>> & _node_to_elem_map;
 };

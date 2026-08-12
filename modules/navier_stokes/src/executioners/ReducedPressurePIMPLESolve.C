@@ -12,7 +12,6 @@
 #include "LinearSystem.h"
 #include "ConservativeSharpInterfaceRhieChowMassFlux.h"
 #include "ConservativeSharpInterfaceVOFMULESCorrector.h"
-#include "ConservativeGeometricCLSVOFAdvector.h"
 #include "MassConservedLevelSetCorrector.h"
 #include "FEProblemBase.h"
 #include "LinearFVLowMachDivergence.h"
@@ -565,56 +564,7 @@ ReducedPressurePIMPLESolve::sharpInterfaceVOFCorrector(const SolverSystemName & 
   return corrector_match;
 }
 
-ConservativeGeometricCLSVOFAdvector *
-ReducedPressurePIMPLESolve::geometricCLSVOFAdvector(const SolverSystemName & system_name) const
-{
-  std::vector<UserObject *> objs;
-  _problem.theWarehouse()
-      .query()
-      .condition<AttribSystem>("UserObject")
-      .condition<AttribThread>(0)
-      .queryInto(objs);
 
-  ConservativeGeometricCLSVOFAdvector * match = nullptr;
-  for (const auto & obj : objs)
-    if (auto * advector = dynamic_cast<ConservativeGeometricCLSVOFAdvector *>(obj);
-        advector && advector->systemName() == system_name)
-    {
-      if (match)
-        mooseError("ReducedPressurePIMPLESolve found multiple geometric CLSVOF advectors for "
-                   "system '",
-                   system_name,
-                   "'.");
-      match = advector;
-    }
-  return match;
-}
-
-ConservativeGeometricCLSVOFAdvector *
-ReducedPressurePIMPLESolve::geometricCLSVOFAdvectorForLevelSet(
-    const SolverSystemName & system_name) const
-{
-  std::vector<UserObject *> objs;
-  _problem.theWarehouse()
-      .query()
-      .condition<AttribSystem>("UserObject")
-      .condition<AttribThread>(0)
-      .queryInto(objs);
-
-  ConservativeGeometricCLSVOFAdvector * match = nullptr;
-  for (const auto & obj : objs)
-    if (auto * advector = dynamic_cast<ConservativeGeometricCLSVOFAdvector *>(obj);
-        advector && advector->levelSetSystemName() == system_name)
-    {
-      if (match)
-        mooseError("ReducedPressurePIMPLESolve found multiple geometric CLSVOF advectors for "
-                   "level-set system '",
-                   system_name,
-                   "'.");
-      match = advector;
-    }
-  return match;
-}
 
 MassConservedLevelSetCorrector *
 ReducedPressurePIMPLESolve::massConservedLevelSetCorrector(
@@ -1648,20 +1598,9 @@ ReducedPressurePIMPLESolve::solveVolumeFractionSystems()
              << " to " << num_subcycles << " to keep alpha CFL <= " << _volume_fraction_max_courant
              << " at dt=" << global_dt << std::endl;
 
-  std::vector<bool> solved(_active_scalar_system_names.size(), false);
-  // A geometric advector owns both alpha and phi. Advance it before visiting either coupled
-  // level-set residual slot, regardless of the user-provided active-scalar ordering.
   for (const auto i : index_range(_active_scalar_system_names))
-    if (geometricCLSVOFAdvector(_active_scalar_system_names[i]))
-    {
-      residuals[i] =
-          solveOneVolumeFractionSystem(i, num_subcycles, subcycle_dt, global_dt, global_time_old);
-      solved[i] = true;
-    }
-  for (const auto i : index_range(_active_scalar_system_names))
-    if (!solved[i])
-      residuals[i] =
-          solveOneVolumeFractionSystem(i, num_subcycles, subcycle_dt, global_dt, global_time_old);
+    residuals[i] =
+        solveOneVolumeFractionSystem(i, num_subcycles, subcycle_dt, global_dt, global_time_old);
 
   _problem.dt() = global_dt;
   _problem.time() = global_time;
@@ -1680,20 +1619,6 @@ ReducedPressurePIMPLESolve::solveOneVolumeFractionSystem(const unsigned int i,
 {
   auto * system = _active_scalar_systems[i];
   auto * corrector = sharpInterfaceVOFCorrector(_active_scalar_system_names[i]);
-  auto * geometric_advector = geometricCLSVOFAdvector(_active_scalar_system_names[i]);
-
-  if (corrector && geometric_advector)
-    mooseError("Active-scalar system '",
-               _active_scalar_system_names[i],
-               "' cannot use both MULES and geometric CLSVOF transport.");
-
-  if (geometric_advector)
-    return runGeometricCLSVOFTransport(
-        *geometric_advector, num_subcycles, subcycle_dt, global_dt, global_time_old);
-
-  if (auto * coupled_advector =
-          geometricCLSVOFAdvectorForLevelSet(_active_scalar_system_names[i]))
-    return {1, coupled_advector->levelSetResidual()};
 
   if (!corrector)
   {
@@ -1748,37 +1673,6 @@ ReducedPressurePIMPLESolve::solveOneVolumeFractionSystem(const unsigned int i,
   return residual;
 }
 
-std::pair<unsigned int, Real>
-ReducedPressurePIMPLESolve::runGeometricCLSVOFTransport(
-    ConservativeGeometricCLSVOFAdvector & advector,
-    const unsigned int num_subcycles,
-    const Real subcycle_dt,
-    const Real global_dt,
-    const Real global_time_old)
-{
-  auto * level_set_corrector = massConservedLevelSetCorrector(advector.levelSetSystemName());
-  if (!level_set_corrector || !level_set_corrector->usesCoupledVolumeFraction() ||
-      level_set_corrector->coupledVolumeFractionName() != advector.variableName())
-    mooseError("Geometric CLSVOF advector '",
-               advector.name(),
-               "' requires a MassConservedLevelSetCorrector on system '",
-               advector.levelSetSystemName(),
-               "' coupled to volume fraction '",
-               advector.variableName(),
-               "'.");
-
-  advector.prepareTimestep();
-  for (const auto subcycle : make_range(num_subcycles))
-  {
-    setProblemSubcycleTime(subcycle, subcycle_dt, global_time_old);
-    _problem.execute(EXEC_NONLINEAR);
-    const bool x_first = (_problem.timeStep() + subcycle) % 2 == 1;
-    advector.advance(subcycle_dt, subcycle_dt / global_dt, x_first);
-    level_set_corrector->correct();
-  }
-  advector.finalizeTimestep();
-  return {1, advector.alphaResidual()};
-}
 
 std::pair<unsigned int, Real>
 ReducedPressurePIMPLESolve::runOneVolumeFractionSubcycle(

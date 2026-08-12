@@ -23,6 +23,34 @@
 #include <cmath>
 #include <limits>
 
+namespace
+{
+// Smoothness constant K in Venkatakrishnan's epsilon regularization eps^2 = (K h)^3
+// (Venkatakrishnan, "On the accuracy of limiters and convergence to steady state
+// solutions", AIAA 93-0880). K = 5 is the customary default.
+constexpr Real venkatakrishnan_smoothness_constant = 5.0;
+
+// Michalak & Ollivier-Gooch accuracy-preserving limiter constants (JCP 228 (2009) 8693,
+// following the formulation summarized in Tsoutsanis, JCP 362 (2018) 69, Eqs. 22-28).
+//
+// Threshold above which the limiter function is identically one. yt = 1.5 yields the
+// cubic P(y) = y - (4/27) y^3 satisfying P(0)=0, P'(0)=1, P(yt)=1, P'(yt)=0.
+constexpr Real mog_plateau_threshold = 1.5;
+// Smoothness constant kappa of the smooth-extremum deactivation switch, which disables
+// limiting when the squared stencil variation is below (kappa h)^3.
+constexpr Real mog_smoothness_constant = 5.0;
+
+// The piecewise limiter function replacing min(1, y): the Hermite cubic below the
+// plateau threshold and exactly one above it.
+Real
+mogLimiterFunction(const Real y)
+{
+  if (y >= mog_plateau_threshold)
+    return 1.0;
+  return y - 4.0 / 27.0 * y * y * y;
+}
+}
+
 ComputeLinearFVLimitedGradientThread::ComputeLinearFVLimitedGradientThread(
     FEProblemBase & fe_problem,
     SystemBase & system,
@@ -38,7 +66,10 @@ ComputeLinearFVLimitedGradientThread::ComputeLinearFVLimitedGradientThread(
     _raw_gradient(raw_gradient),
     _limiter_type(limiter_type),
     _requested_variables(requested_variables),
-    _temporary_limited_gradient(temporary_limited_gradient)
+    _temporary_limited_gradient(temporary_limited_gradient),
+    // Fetched on the main thread: the getter lazily builds the map, which must not
+    // happen concurrently inside the worker threads.
+    _node_to_elem_map(fe_problem.mesh().nodeToActiveSemilocalElemMap())
 {
 }
 
@@ -52,7 +83,8 @@ ComputeLinearFVLimitedGradientThread::ComputeLinearFVLimitedGradientThread(
     _raw_gradient(x._raw_gradient),
     _limiter_type(x._limiter_type),
     _requested_variables(x._requested_variables),
-    _temporary_limited_gradient(x._temporary_limited_gradient)
+    _temporary_limited_gradient(x._temporary_limited_gradient),
+    _node_to_elem_map(x._node_to_elem_map)
 {
 }
 
@@ -64,9 +96,10 @@ ComputeLinearFVLimitedGradientThread::operator()(const ElemInfoRange & range)
 
   const auto & raw_grad_container = _raw_gradient;
 
-  if (_limiter_type != Moose::FV::GradientLimiterType::Venkatakrishnan)
+  if (_limiter_type != Moose::FV::GradientLimiterType::Venkatakrishnan &&
+      _limiter_type != Moose::FV::GradientLimiterType::MichalakOllivierGooch)
     mooseError("ComputeLinearFVLimitedGradientThread currently supports only the Venkatakrishnan "
-               "limiter.");
+               "and Michalak-Ollivier-Gooch limiters.");
 
   unsigned int size = 0;
 
@@ -221,7 +254,92 @@ ComputeLinearFVLimitedGradientThread::operator()(const ElemInfoRange & range)
 
       const bool affine_stencil = maximum_fit_residual <= 1e-12 * value_scale;
 
-      if (!affine_stencil)
+      if (!affine_stencil && _limiter_type == Moose::FV::GradientLimiterType::MichalakOllivierGooch)
+      {
+        // Michalak & Ollivier-Gooch accuracy-preserving limiter with the extended-bounds
+        // modification (MOGE): the admissible min/max are widened with the vertex-neighbor
+        // values so that cells which are extremal only within their face-neighbor set (a
+        // frequent false positive on stair-stepped 2:1 refinement boundaries) are not
+        // mistakenly limited.
+        Real extended_max = max_value;
+        Real extended_min = min_value;
+        for (const auto local_node : make_range(elem->n_nodes()))
+        {
+          const auto node_it = _node_to_elem_map.find(elem->node_id(local_node));
+          if (node_it == _node_to_elem_map.end())
+            continue;
+          for (const auto neighbor_id : node_it->second)
+          {
+            if (neighbor_id == elem->id())
+              continue;
+            const auto & neighbor_info = _fe_problem.mesh().elemInfo(neighbor_id);
+            if (!_current_var->hasBlocks(neighbor_info.elem()->subdomain_id()))
+              continue;
+            const auto neighbor_dof =
+                neighbor_info.dofIndices()[_system_number][_current_var->number()];
+            if (neighbor_dof == libMesh::DofObject::invalid_id)
+              continue;
+            // Guard against reading values which are not available in the ghosted solution
+            // vector. With the point-neighbor relationship manager in place this should not
+            // trigger; the assert flags unexpected ghosting gaps in debug modes.
+            if (!_libmesh_system.get_dof_map().semilocal_index(neighbor_dof))
+            {
+              mooseAssert(false,
+                          "A vertex-neighbor dof required by the extended limiter bounds is not "
+                          "semilocal. Point-neighbor ghosting appears to be missing.");
+              continue;
+            }
+            const Real phi_neighbor = solution_reader(neighbor_dof);
+            extended_max = std::max(extended_max, phi_neighbor);
+            extended_min = std::min(extended_min, phi_neighbor);
+          }
+        }
+
+        // Smooth-extremum deactivation switch: sigma ramps from one (no limiting) to zero
+        // (full limiting) as the squared stencil variation crosses (kappa h)^3, using the
+        // smooth step S(s) = 2 s^3 - 3 s^2 + 1 for differentiability.
+        const Real stencil_range = extended_max - extended_min;
+        const Real range_squared = stencil_range * stencil_range;
+        const Real kappa_h_cubed = std::pow(mog_smoothness_constant * scale, 3);
+        Real sigma;
+        if (range_squared <= kappa_h_cubed)
+          sigma = 1.0;
+        else if (range_squared >= 2.0 * kappa_h_cubed)
+          sigma = 0.0;
+        else
+        {
+          const Real s = (range_squared - kappa_h_cubed) / kappa_h_cubed;
+          sigma = 2.0 * s * s * s - 3.0 * s * s + 1.0;
+        }
+
+        if (sigma < 1.0)
+        {
+          Real phi_limiter = 1.0;
+          for (const auto & face_point : internal_face_points)
+          {
+            const Real delta_face = raw_grad * (face_point - elem_centroid);
+            // A vanishing reconstruction delta cannot violate the bounds (y -> infinity,
+            // which lies on the plateau).
+            if (std::abs(delta_face) <= 1e-14 * value_scale)
+              continue;
+            const Real admissible_delta =
+                delta_face >= 0.0 ? extended_max - phi_elem : phi_elem - extended_min;
+            phi_limiter =
+                std::min(phi_limiter, mogLimiterFunction(admissible_delta / std::abs(delta_face)));
+          }
+          alpha = sigma + phi_limiter * (1.0 - sigma);
+        }
+      }
+      else if (!affine_stencil)
+      {
+        // Venkatakrishnan's epsilon regularization: eps^2 = (K h)^3 sits between the
+        // O(h^4) scale of squared smooth-extremum variations and the O(1) scale of
+        // squared discontinuity jumps. It smoothly deactivates the limiter where the
+        // data is resolved -- restoring second-order accuracy at smooth extrema, where
+        // the previous hard admissible_delta <= 0 clip zeroed the gradient -- while
+        // still suppressing overshoots at unresolved fronts.
+        const Real epsilon_squared = std::pow(venkatakrishnan_smoothness_constant * scale, 3);
+
         for (const auto & face_point : internal_face_points)
         {
           const Real delta_face = raw_grad * (face_point - elem_centroid);
@@ -230,16 +348,19 @@ ComputeLinearFVLimitedGradientThread::operator()(const ElemInfoRange & range)
           if (std::abs(delta_face) <= admissible_delta * (1.0 + 1e-12))
             continue;
 
-          if (admissible_delta <= 0.0)
-          {
-            alpha = 0.0;
-            continue;
-          }
-
-          const Real ratio = std::abs(delta_face) / admissible_delta;
-          const Real beta = (2.0 * ratio + 1.0) / (ratio * (2.0 * ratio + 1.0) + 1.0);
+          // Regularized form of beta = (2r + 1) / (r (2r + 1) + 1) with
+          // r = |delta_face| / admissible_delta: multiplying through by
+          // admissible_delta^2 and adding eps^2 to numerator and denominator
+          // recovers Venkatakrishnan's smooth limiter function.
+          const Real face_delta_magnitude = std::abs(delta_face);
+          const Real beta = (admissible_delta * admissible_delta + epsilon_squared +
+                             2.0 * admissible_delta * face_delta_magnitude) /
+                            (admissible_delta * admissible_delta +
+                             admissible_delta * face_delta_magnitude +
+                             2.0 * face_delta_magnitude * face_delta_magnitude + epsilon_squared);
           alpha = std::min(alpha, beta);
         }
+      }
 
       const VectorValue<Real> limited_grad = alpha * raw_grad;
       for (const auto dim_index : make_range(_dim))

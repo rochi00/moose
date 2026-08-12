@@ -65,7 +65,12 @@ public:
   /// Cache the pressure-equation face flux from the current solved pressure field.
   virtual void cachePressureEquationFlux();
   /// Maximum face-flux Courant number over active flow cells for the supplied timestep.
-  virtual Real maxCourant(const Real dt) const;
+  /// If an interface fraction functor is supplied, the scan is restricted to interfacial
+  /// cells (interface_band < alpha < 1 - interface_band), mirroring OpenFOAM's maxAlphaCo:
+  /// the strict interface CFL then only sees cells where a geometric advector requires it.
+  virtual Real maxCourant(const Real dt,
+                          const Moose::Functor<Real> * interface_fraction = nullptr,
+                          const Real interface_band = 0.01) const;
   /// Update the values of the face velocities in the containers
   virtual void computeFaceMassFlux();
   /// Update the cell values of the velocity variables

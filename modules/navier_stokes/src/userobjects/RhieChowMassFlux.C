@@ -440,7 +440,9 @@ RhieChowMassFlux::getVolumetricFaceFlux(const Moose::FV::InterpMethod m,
 }
 
 Real
-RhieChowMassFlux::maxCourant(const Real dt) const
+RhieChowMassFlux::maxCourant(const Real dt,
+                             const Moose::Functor<Real> * interface_fraction,
+                             const Real interface_band) const
 {
   if (dt <= 0.0)
     return 0.0;
@@ -470,8 +472,22 @@ RhieChowMassFlux::maxCourant(const Real dt) const
     if (!hasBlocks(elem_info->subdomain_id()))
       continue;
 
+    // Interface-localized Courant measure (OpenFOAM maxAlphaCo pattern): the strict
+    // interface CFL only constrains cells with a mixed volume fraction; single-phase
+    // cells are advected exactly by a geometric scheme at any Courant number.
+    if (interface_fraction)
+    {
+      const Real alpha =
+          (*interface_fraction)(makeElemArg(elem_info->elem()), Moose::currentState());
+      if (alpha <= interface_band || alpha >= 1.0 - interface_band)
+        continue;
+    }
+
     const Real volume = elem_info->volume() * elem_info->coordFactor();
-    if (volume <= libMesh::TOLERANCE)
+    // Guard only against nonpositive volumes: an absolute threshold silently excludes
+    // fine AMR cells on metre-scale meshes (cell volumes below 1e-6), which blinds the
+    // Courant scan exactly where the time-step constraint originates.
+    if (volume <= 0.0 || !std::isfinite(volume))
       continue;
 
     const auto it = cell_flux_sum.find(elem_info->elem()->id());
