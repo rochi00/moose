@@ -151,6 +151,13 @@ public:
   bool integratesVar(const unsigned int var_num) const;
 
   /**
+   * @returns whether this integrator integrates any variable of its system. Restricted
+   * integrators are replicated into every system (including the auxiliary system) and may
+   * match none of its variables there; such instances must not compute time derivatives.
+   */
+  bool integratesAnyVar() const;
+
+  /**
    * Record the linear and nonlinear iterations from a just finished solve
    */
   void setNumIterationsLastSolve();
@@ -187,6 +194,14 @@ protected:
    * Compute \p _du_dot_du
    */
   void computeDuDotDu();
+
+  /**
+   * Resolve the user-supplied variable-name restriction to variable numbers. Idempotent.
+   * Deferred past construction because [TimeIntegrator(s)] blocks are created before
+   * variables are added; called lazily so objects built between variable addition and
+   * init() (e.g. linear FV time kernels) can query \p integratesVar().
+   */
+  void resolveVarRestriction() const;
 
   /// Reference to the problem
   FEProblemBase & _fe_problem;
@@ -233,6 +248,9 @@ protected:
 
   /// The variables that this time integrator integrates
   std::unordered_set<unsigned int> & _vars;
+
+  /// Whether the variable-name restriction has been resolved to variable numbers
+  mutable bool _var_restriction_resolved = false;
 
   /// A vector that is used for creating 'from' subvectors in the \p copyVector() method
   std::unique_ptr<NumericVector<Number>> _from_subvector;

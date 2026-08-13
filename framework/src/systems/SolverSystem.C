@@ -208,6 +208,10 @@ SolverSystem::compute(const ExecFlagType type)
   if (compute_tds && _fe_problem.dt() > 0.)
     for (auto & ti : _time_integrators)
     {
+      // Restricted integrators are replicated into every system and may integrate none of
+      // this system's variables; those replicas are never initialized and must be skipped.
+      if (!ti->integratesAnyVar())
+        continue;
       // Do things like compute integration weights
       ti->preStep();
       ti->computeTimeDerivatives();

@@ -443,7 +443,8 @@ AuxiliarySystem::compute(ExecFlagType type)
     // compute time derivatives of scalar aux variables _after_ the values were updated
     if (_fe_problem.dt() > 0.)
       for (auto & ti : _time_integrators)
-        ti->computeTimeDerivatives();
+        if (ti->integratesAnyVar())
+          ti->computeTimeDerivatives();
   }
 
   if (_vars[0].fieldVariables().size() > 0)
@@ -470,7 +471,8 @@ AuxiliarySystem::compute(ExecFlagType type)
     // compute time derivatives of nodal aux variables _after_ the values were updated
     if (_fe_problem.dt() > 0.)
       for (auto & ti : _time_integrators)
-        ti->computeTimeDerivatives();
+        if (ti->integratesAnyVar())
+          ti->computeTimeDerivatives();
   }
 
   if (_serialized_solution.get())

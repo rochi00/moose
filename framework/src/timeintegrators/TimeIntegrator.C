@@ -59,10 +59,11 @@ TimeIntegrator::TimeIntegrator(const InputParameters & parameters)
 }
 
 void
-TimeIntegrator::init()
+TimeIntegrator::resolveVarRestriction() const
 {
-  if (!_var_restriction)
+  if (_var_restriction_resolved || !_var_restriction)
     return;
+  _var_restriction_resolved = true;
 
   const auto & var_names = getParam<std::vector<VariableName>>("variables");
   std::vector<unsigned int> var_num_vec;
@@ -79,11 +80,17 @@ TimeIntegrator::init()
 
   // If var_nums is empty then that means the user has specified all the variables in this system
   if (var_nums.empty())
-  {
     _var_restriction = false;
-    return;
-  }
+}
 
+void
+TimeIntegrator::init()
+{
+  resolveVarRestriction();
+  if (!_var_restriction)
+    return;
+
+  auto & lm_sys = _sys.system();
   std::vector<dof_id_type> var_dof_indices, work_vec;
   for (const auto var_num : _vars)
   {
@@ -148,10 +155,18 @@ TimeIntegrator::copyVector(const NumericVector<Number> & from, NumericVector<Num
 bool
 TimeIntegrator::integratesVar(const unsigned int var_num) const
 {
+  resolveVarRestriction();
   if (!_var_restriction)
     return true;
 
   return _vars.count(var_num);
+}
+
+bool
+TimeIntegrator::integratesAnyVar() const
+{
+  resolveVarRestriction();
+  return !_var_restriction || !_vars.empty();
 }
 
 void
