@@ -92,6 +92,8 @@ private:
                                         const SolverParams & solver_params);
   void solveImplicitLowMachEnthalpyEquation(ResidualStorage & residual_storage,
                                             const SolverParams & solver_params);
+  void solvePicardLowMachEnthalpyEquation(ResidualStorage & residual_storage,
+                                          const SolverParams & solver_params);
   LowMachEnthalpyResidual assembleLowMachEnthalpyResidual();
   void validateLowMachEnthalpyOperators() const;
   void solveVolumeFractionBeforeFlowCorrection(ResidualStorage & residual_storage,
@@ -168,5 +170,10 @@ private:
   const Real _low_mach_enthalpy_tolerance;
   const Real _low_mach_enthalpy_residual_tolerance;
   const Real _low_mach_enthalpy_l_tol;
+  /// Whether the energy system solves specific enthalpy directly (deferred-correction Picard)
+  /// instead of the temperature Newton path
+  const bool _low_mach_solve_for_enthalpy;
+  /// Whether the advected density is reset to the EOS density after each accepted step
+  const bool _low_mach_synchronize_density_to_eos;
   std::size_t _low_mach_liquid_fraction_residual_index = Moose::invalid_size_t;
 };

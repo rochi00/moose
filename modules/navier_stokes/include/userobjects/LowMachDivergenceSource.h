@@ -65,6 +65,8 @@ protected:
   const Moose::Functor<Real> & _rho_liquid;
   const Moose::Functor<Real> & _h_solid;
   const Moose::Functor<Real> & _h_liquid;
+  /// Relaxation time (in time steps) of the integral advected-to-EOS density feedback
+  const Real _eos_feedback_steps;
   const TimeIntegrator * _time_integrator = nullptr;
 
   const MooseFunctorName _source_name;

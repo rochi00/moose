@@ -45,6 +45,12 @@ LowMachDivergenceSource::validParams()
   params.addRequiredParam<MooseFunctorName>("h_liquid", "Liquidus specific enthalpy.");
   params.addParam<MooseFunctorName>(
       "source_name", "low_mach_divergence_source", "Published cell divergence-source functor.");
+  params.addRangeCheckedParam<Real>(
+      "eos_feedback_steps",
+      0.0,
+      "eos_feedback_steps>=0",
+      "Relaxation time in units of time steps for the integral feedback that drives the advected "
+      "density toward the EOS density through the pressure path. Zero disables the feedback.");
 
   ExecFlagEnum & exec_enum = params.set<ExecFlagEnum>("execute_on", true);
   exec_enum.addAvailableFlags(EXEC_NONE);
@@ -68,6 +74,7 @@ LowMachDivergenceSource::LowMachDivergenceSource(const InputParameters & params)
     _rho_liquid(getFunctor<Real>("rho_liquid")),
     _h_solid(getFunctor<Real>("h_solid")),
     _h_liquid(getFunctor<Real>("h_liquid")),
+    _eos_feedback_steps(getParam<Real>("eos_feedback_steps")),
     _source_name(getParam<MooseFunctorName>("source_name")),
     _source(_fe_problem.mesh(), blockIDs(), _source_name, true)
 {
@@ -260,8 +267,12 @@ LowMachDivergenceSource::publish()
         continue;
 
       const Moose::StateArg history_state(state_index, Moose::SolutionIterationType::Time);
+      // The history density must match the one the conservative enthalpy time derivative was
+      // assembled with: the advected density's own old solutions. Under end-of-step EOS
+      // synchronization the two histories coincide; without it, using the EOS density here
+      // would reconstruct a heating rate inconsistent with the assembled energy balance.
       enthalpy_time_derivative += coefficients[state_index] *
-                                  _eos_density(elem_arg, history_state) *
+                                  _temporary_density(elem_arg, history_state) *
                                   _specific_enthalpy(elem_arg, history_state);
     }
     enthalpy_time_derivative /= _dt;
@@ -281,7 +292,7 @@ LowMachDivergenceSource::publish()
     // rho_solid, over-expelling volume; the subsequent EOS synchronization re-injects the
     // mass mismatch at the cell enthalpy, creating energy, remelting the cell, and locking
     // the solidification front (frozen-front failure of the expansion Stefan problem).
-    const Real source =
+    Real source =
         LowMachEnthalpy::backwardEulerDivergenceSource(material_fraction,
                                                        eos_density,
                                                        rho_solid,
@@ -291,6 +302,14 @@ LowMachDivergenceSource::publish()
                                                        _h_liquid(elem_arg, state),
                                                        heating_rate,
                                                        _dt);
+
+    // Integral EOS feedback: relax the advected density toward the EOS density over
+    // eos_feedback_steps time steps. A deficit (rho_adv < rho_eos) yields a negative
+    // divergence, i.e. a real inflow through the implicit pressure path that restores
+    // the missing mass instead of teleporting it.
+    if (_eos_feedback_steps > 0.0)
+      source -= (eos_density - _temporary_density(elem_arg, state)) /
+                (eos_density * _eos_feedback_steps * _dt);
 
     if (!std::isfinite(source))
       mooseError(name(), ": non-finite divergence source produced in element ", elem->id(), ".");

@@ -22,7 +22,10 @@ public:
 
 protected:
   const Moose::Functor<Real> & _material_fraction;
-  const Moose::Functor<Real> & _temperature;
+  /// Temperature functor (temperature-input mode); nullptr in enthalpy-input mode
+  const Moose::Functor<Real> * const _temperature;
+  /// Specific-enthalpy functor (enthalpy-input mode); nullptr in temperature-input mode
+  const Moose::Functor<Real> * const _specific_enthalpy;
   const Moose::Functor<Real> & _cp_gas;
   const Moose::Functor<Real> & _cp_solid;
   const Moose::Functor<Real> & _cp_liquid;

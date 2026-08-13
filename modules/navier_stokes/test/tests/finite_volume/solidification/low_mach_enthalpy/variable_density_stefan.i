@@ -7,6 +7,8 @@ time_step = 1e-3
 sample_start = ${fparse length / (2 * Nx)}
 sample_end = ${fparse length - sample_start}
 inflow_specific_enthalpy = ${fparse 910 * (928.6 - 933.6) + 0.5 * (910 + 1042.4) * (938.6 - 928.6) + 383840 + 1042.4 * (973.6 - 938.6)}
+h_initial = ${inflow_specific_enthalpy}
+h_cold_wall = ${fparse 910 * (298.6 - 933.6)}
 
 rho_solid = 2475
 rho_liquid = 2475
@@ -31,7 +33,7 @@ rho_liquid = 2475
     type = MooseLinearVariableFVReal
     solver_sys = mass_system
   []
-  [T]
+  [h]
     type = MooseLinearVariableFVReal
     solver_sys = energy_system
   []
@@ -39,6 +41,9 @@ rho_liquid = 2475
 
 [AuxVariables]
   [liquid_fraction]
+    type = MooseVariableFVReal
+  []
+  [T]
     type = MooseVariableFVReal
   []
 []
@@ -55,10 +60,10 @@ rho_liquid = 2475
     variable = rho_adv
     value = ${rho_liquid}
   []
-  [temperature]
+  [enthalpy]
     type = ConstantIC
-    variable = T
-    value = 973.6
+    variable = h
+    value = ${h_initial}
   []
 []
 
@@ -78,7 +83,7 @@ rho_liquid = 2475
   [thermodynamics]
     type = LowMachEnthalpyThermodynamicsFunctorMaterial
     material_fraction = alpha
-    temperature = T
+    specific_enthalpy = h
     cp_gas = cp_gas
     cp_solid = cp_solid
     cp_liquid = cp_liquid
@@ -138,25 +143,25 @@ rho_liquid = 2475
     rhie_chow_user_object = ins_rhie_chow_interpolator
   []
   [enthalpy_time]
-    type = LinearFVLowMachEnthalpyTimeDerivative
-    variable = T
-    temporary_density = rho_adv
-    density = low_mach_density
-    specific_enthalpy = low_mach_enthalpy_from_temperature
-    dh_dT = low_mach_dh_dT
+    type = LinearFVTimeDerivative
+    variable = h
+    factor = rho_adv
+    use_old_state_factor_for_rhs = true
   []
   [enthalpy_advection]
     type = LinearFVLowMachEnthalpyAdvection
-    variable = T
-    specific_enthalpy = low_mach_enthalpy_from_temperature
-    dh_dT = low_mach_dh_dT
+    variable = h
+    specific_enthalpy = h
+    dh_dT = 1
     inflow_specific_enthalpy = inflow_specific_enthalpy
     mass_flux_functor = low_mach_mass_flux
   []
   [thermal_diffusion]
-    type = LinearFVDiffusion
-    variable = T
-    diffusion_coeff = low_mach_thermal_conductivity
+    type = LinearFVEnthalpyConduction
+    variable = h
+    diffusion_coeff = low_mach_k_dT_dh
+    thermal_conductivity = low_mach_thermal_conductivity
+    temperature = low_mach_temperature_from_enthalpy
     coeff_interp_method = harmonic
     use_nonorthogonal_correction = false
   []
@@ -181,13 +186,13 @@ rho_liquid = 2475
   []
   [cold_wall]
     type = LinearFVAdvectionDiffusionFunctorDirichletBC
-    variable = T
+    variable = h
     boundary = left
-    functor = 298.6
+    functor = ${h_cold_wall}
   []
   [far_field]
     type = LinearFVAdvectionDiffusionOutflowBC
-    variable = T
+    variable = h
     boundary = right
   []
 []
@@ -198,6 +203,12 @@ rho_liquid = 2475
     variable = liquid_fraction
     functor = low_mach_liquid_fraction
     execute_on = 'INITIAL TIMESTEP_END'
+  []
+  [temperature]
+    type = FunctorAux
+    variable = T
+    functor = low_mach_temperature_from_enthalpy
+    execute_on = 'INITIAL NONLINEAR TIMESTEP_END'
   []
 []
 
@@ -212,36 +223,19 @@ rho_liquid = 2475
     minimum_density = 1
     maximum_density = 3000
   []
-  [enthalpy_state]
-    type = LowMachEnthalpyNewtonState
-    temperature_variable = T
-    material_fraction = alpha
-    specific_enthalpy = low_mach_enthalpy_from_temperature
-    dh_dT = low_mach_dh_dT
-    liquid_fraction = low_mach_liquid_fraction
-    cp_gas = cp_gas
-    cp_solid = cp_solid
-    cp_liquid = cp_liquid
-    rho_solid = rho_solid
-    rho_liquid = rho_liquid
-    h_solid = low_mach_solid_enthalpy
-    h_liquid = low_mach_liquid_enthalpy
-    T_solidus = T_solidus
-    T_liquidus = T_liquidus
-    T_reference = T_reference
-  []
   [divergence_source]
     type = LowMachDivergenceSource
     system = energy_system
     enthalpy_advection_kernel = enthalpy_advection
     temporary_density = rho_adv
     eos_density = low_mach_density
-    specific_enthalpy = low_mach_enthalpy_from_temperature
+    specific_enthalpy = h
     material_fraction = alpha
     rho_solid = rho_solid
     rho_liquid = rho_liquid
     h_solid = low_mach_solid_enthalpy
     h_liquid = low_mach_liquid_enthalpy
+    eos_feedback_steps = 10
   []
 []
 
@@ -261,7 +255,7 @@ rho_liquid = 2475
   [TimeIntegrators]
     [mass_backward_euler]
       type = ImplicitEuler
-      variables = 'rho_adv T'
+      variables = 'rho_adv h'
     []
     [bdf2]
       type = BDF2
@@ -274,8 +268,9 @@ rho_liquid = 2475
   energy_system = energy_system
   low_mach_mass_system = mass_system
   low_mach_mass_flux = mass_flux
-  low_mach_enthalpy_state = enthalpy_state
   low_mach_divergence_source = divergence_source
+  low_mach_solve_for_enthalpy = true
+  low_mach_synchronize_density_to_eos = false
   low_mach_enthalpy_max_iterations = 20
   low_mach_enthalpy_l_tol = 1e-12
 
@@ -343,6 +338,38 @@ rho_liquid = 2475
     variable = vel_x
     value_type = max_abs
     execute_on = FINAL
+  []
+  # Discrete mass closure: the advected-density change must exactly balance the
+  # time-integrated published boundary mass flux (round-off only).
+  [total_mass]
+    type = ElementIntegralFunctorPostprocessor
+    functor = rho_adv
+    execute_on = 'INITIAL TIMESTEP_END'
+  []
+  [mass_change]
+    type = ChangeOverTimePostprocessor
+    postprocessor = total_mass
+    change_with_respect_to_initial = true
+    execute_on = 'INITIAL TIMESTEP_END'
+  []
+  [boundary_mass_outflow]
+    type = SideIntegralFunctorPostprocessor
+    functor = low_mach_mass_flux
+    boundary = 'left right'
+    execute_on = 'TIMESTEP_END'
+  []
+  # Backward-Euler-consistent accumulation: sum of end-of-step fluxes times the
+  # (constant) time step, matching the implicit mass update exactly.
+  [accumulated_boundary_outflow]
+    type = CumulativeValuePostprocessor
+    postprocessor = boundary_mass_outflow
+    execute_on = 'TIMESTEP_END'
+  []
+  [mass_closure]
+    type = ParsedPostprocessor
+    expression = 'mass_change + accumulated_boundary_outflow * ${time_step}'
+    pp_names = 'mass_change accumulated_boundary_outflow'
+    execute_on = 'TIMESTEP_END'
   []
 []
 

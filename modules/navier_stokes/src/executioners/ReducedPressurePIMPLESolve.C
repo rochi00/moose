@@ -349,6 +349,17 @@ ReducedPressurePIMPLESolve::validParams()
       "0.0<low_mach_enthalpy_l_tol & low_mach_enthalpy_l_tol<1.0",
       "Relative linear-solver tolerance for each Newton temperature equation. This must be "
       "tighter than the nonlinear conservative-residual tolerance.");
+  params.addParam<bool>(
+      "low_mach_solve_for_enthalpy",
+      false,
+      "Solve the energy system with specific enthalpy as the primary variable using "
+      "deferred-correction Picard iterations instead of the temperature Newton path.");
+  params.addParam<bool>(
+      "low_mach_synchronize_density_to_eos",
+      true,
+      "Reset the advected density to the EOS density after each accepted time step. Disable "
+      "for the fully conservative enthalpy-primary path, where the divergence source's "
+      "integral EOS feedback keeps the advected density on the EOS instead.");
   params.addParamNamesToGroup(
       "volume_fraction_subcycles volume_fraction_max_courant startup_pressure_initialization "
       "startup_flux_corrections num_pressure_nonorthogonal_correctors",
@@ -366,7 +377,8 @@ ReducedPressurePIMPLESolve::validParams()
                               "low_mach_enthalpy_state low_mach_divergence_source "
                               "low_mach_solid_drag "
                               "low_mach_enthalpy_max_iterations low_mach_enthalpy_tolerance "
-                              "low_mach_enthalpy_residual_tolerance low_mach_enthalpy_l_tol",
+                              "low_mach_enthalpy_residual_tolerance low_mach_enthalpy_l_tol "
+                              "low_mach_solve_for_enthalpy low_mach_synchronize_density_to_eos",
                               "Low-Mach Mass Equation");
   return params;
 }
@@ -402,7 +414,9 @@ ReducedPressurePIMPLESolve::ReducedPressurePIMPLESolve(Executioner & ex)
     _low_mach_enthalpy_max_iterations(getParam<unsigned int>("low_mach_enthalpy_max_iterations")),
     _low_mach_enthalpy_tolerance(getParam<Real>("low_mach_enthalpy_tolerance")),
     _low_mach_enthalpy_residual_tolerance(getParam<Real>("low_mach_enthalpy_residual_tolerance")),
-    _low_mach_enthalpy_l_tol(getParam<Real>("low_mach_enthalpy_l_tol"))
+    _low_mach_enthalpy_l_tol(getParam<Real>("low_mach_enthalpy_l_tol")),
+    _low_mach_solve_for_enthalpy(getParam<bool>("low_mach_solve_for_enthalpy")),
+    _low_mach_synchronize_density_to_eos(getParam<bool>("low_mach_synchronize_density_to_eos"))
 {
   _startup_pressure_initialization =
       getParam<MooseEnum>("startup_pressure_initialization").operator std::string();
@@ -416,8 +430,19 @@ ReducedPressurePIMPLESolve::ReducedPressurePIMPLESolve(Executioner & ex)
     paramError(_has_low_mach_mass_system ? "low_mach_mass_flux" : "low_mach_mass_system",
                "'low_mach_mass_system' and 'low_mach_mass_flux' must be supplied together.");
 
+  if (_low_mach_solve_for_enthalpy && !_has_low_mach_mass_system)
+    paramError("low_mach_solve_for_enthalpy",
+               "The enthalpy-primary path requires the low-Mach mass system.");
+
   const bool has_enthalpy_state = !getParam<UserObjectName>("low_mach_enthalpy_state").empty();
-  if (_has_low_mach_mass_system != has_enthalpy_state)
+  if (_low_mach_solve_for_enthalpy)
+  {
+    if (has_enthalpy_state)
+      paramError("low_mach_enthalpy_state",
+                 "The enthalpy-primary Picard path does not use a Newton state object; "
+                 "'low_mach_enthalpy_state' must not be provided.");
+  }
+  else if (_has_low_mach_mass_system != has_enthalpy_state)
     paramError(_has_low_mach_mass_system ? "low_mach_enthalpy_state" : "low_mach_mass_system",
                "'low_mach_enthalpy_state' is required exactly when the low-Mach mass system is "
                "enabled.");
@@ -495,15 +520,18 @@ ReducedPressurePIMPLESolve::initialSetup()
                  _low_mach_mass_system_name,
                  "'.");
 
-    _low_mach_enthalpy_state = const_cast<LowMachEnthalpyNewtonState *>(
-        &getUserObject<LowMachEnthalpyNewtonState>("low_mach_enthalpy_state"));
-    if (_low_mach_enthalpy_state->systemName() != _energy_system->name())
-      paramError("low_mach_enthalpy_state",
-                 "The LowMachEnthalpyNewtonState object is linked to system '",
-                 _low_mach_enthalpy_state->systemName(),
-                 "', but the configured energy system is '",
-                 _energy_system->name(),
-                 "'.");
+    if (!_low_mach_solve_for_enthalpy)
+    {
+      _low_mach_enthalpy_state = const_cast<LowMachEnthalpyNewtonState *>(
+          &getUserObject<LowMachEnthalpyNewtonState>("low_mach_enthalpy_state"));
+      if (_low_mach_enthalpy_state->systemName() != _energy_system->name())
+        paramError("low_mach_enthalpy_state",
+                   "The LowMachEnthalpyNewtonState object is linked to system '",
+                   _low_mach_enthalpy_state->systemName(),
+                   "', but the configured energy system is '",
+                   _energy_system->name(),
+                   "'.");
+    }
 
     _low_mach_divergence_source = const_cast<LowMachDivergenceSource *>(
         &getUserObject<LowMachDivergenceSource>("low_mach_divergence_source"));
@@ -730,9 +758,71 @@ ReducedPressurePIMPLESolve::solveImplicitLowMachMassEquation(ResidualStorage & r
 }
 
 void
+ReducedPressurePIMPLESolve::solvePicardLowMachEnthalpyEquation(ResidualStorage & residual_storage,
+                                                               const SolverParams & solver_params)
+{
+  mooseAssert(_energy_system, "The low-Mach enthalpy system must be available.");
+  mooseAssert(_low_mach_divergence_source, "The low-Mach divergence source must be linked.");
+
+  Moose::PetscSupport::petscSetOptions(_energy_petsc_options, solver_params);
+  unsigned int total_linear_iterations = 0;
+  unsigned int nonlinear_iterations = 0;
+
+  _low_mach_divergence_source->beginFixedPointEnthalpySolve();
+  auto nonlinear_residual = assembleLowMachEnthalpyResidual();
+  _low_mach_divergence_source->finishFixedPointEnthalpyInitialization();
+
+  for (const auto nonlinear_iteration : make_range(_low_mach_enthalpy_max_iterations))
+  {
+    if (nonlinear_residual.converged(_low_mach_enthalpy_residual_tolerance))
+      break;
+
+    nonlinear_iterations = nonlinear_iteration + 1;
+    _problem.execute(EXEC_NONLINEAR);
+    _low_mach_divergence_source->beginEnthalpyAssembly();
+
+    const auto energy_residual = solveAdvectedSystem(_energy_sys_number,
+                                                     *_energy_system,
+                                                     1.0,
+                                                     _energy_linear_control,
+                                                     _energy_l_abs_tol,
+                                                     1.0,
+                                                     std::numeric_limits<Real>::lowest());
+    total_linear_iterations += energy_residual.first;
+
+    _problem.execute(EXEC_NONLINEAR);
+    // Re-assembling evaluates the deferred-correction residual at the new enthalpy iterate
+    // and repopulates the captured face enthalpy fluxes consumed by publish().
+    nonlinear_residual = assembleLowMachEnthalpyResidual();
+
+    _console << " Low-Mach enthalpy Picard correction " << nonlinear_iteration + 1
+             << ": nonlinear residual: " << COLOR_GREEN << nonlinear_residual.normalized()
+             << COLOR_DEFAULT << std::endl;
+  }
+
+  if (!nonlinear_residual.converged(_low_mach_enthalpy_residual_tolerance))
+    mooseError("The low-Mach enthalpy Picard solve did not converge in ",
+               _low_mach_enthalpy_max_iterations,
+               " deferred-correction iterations. Final normalized nonlinear residual: ",
+               nonlinear_residual.normalized(),
+               ".");
+
+  residual_storage.ns_residuals[residual_storage.energy_index] =
+      std::make_pair(total_linear_iterations, 0.0);
+  residual_storage.ns_residuals[_low_mach_liquid_fraction_residual_index] =
+      std::make_pair(nonlinear_iterations, 0.0);
+}
+
+void
 ReducedPressurePIMPLESolve::solveImplicitLowMachEnthalpyEquation(ResidualStorage & residual_storage,
                                                                  const SolverParams & solver_params)
 {
+  if (_low_mach_solve_for_enthalpy)
+  {
+    solvePicardLowMachEnthalpyEquation(residual_storage, solver_params);
+    return;
+  }
+
   mooseAssert(_energy_system, "The low-Mach temperature system must be available.");
   mooseAssert(_low_mach_enthalpy_state, "The low-Mach enthalpy state corrector must be linked.");
 
@@ -862,13 +952,19 @@ ReducedPressurePIMPLESolve::assembleLowMachEnthalpyResidual()
 void
 ReducedPressurePIMPLESolve::validateLowMachEnthalpyOperators() const
 {
-  if (_low_mach_enthalpy_state->materialFractionName() !=
-      _low_mach_divergence_source->materialFractionName())
+  if (!_low_mach_solve_for_enthalpy &&
+      _low_mach_enthalpy_state->materialFractionName() !=
+          _low_mach_divergence_source->materialFractionName())
     mooseError("Low-Mach enthalpy state '",
                _low_mach_enthalpy_state->name(),
                "' and divergence source '",
                _low_mach_divergence_source->name(),
                "' must consume the same gas/PCM material-fraction functor.");
+
+  // In enthalpy-primary mode there is no Newton state object; the divergence source carries
+  // the authoritative material-fraction functor for the interface-corrector checks below.
+  const MooseFunctorName & material_fraction_name =
+      _low_mach_divergence_source->materialFractionName();
 
   if (solvesVolumeFraction())
   {
@@ -902,13 +998,12 @@ ReducedPressurePIMPLESolve::validateLowMachEnthalpyOperators() const
 
     if (material_indicator_corrector)
     {
-      if (material_indicator_corrector->variableName() !=
-          _low_mach_enthalpy_state->materialFractionName())
+      if (material_indicator_corrector->variableName() != material_fraction_name)
         mooseError("Transported material indicator '",
                    material_indicator_corrector->variableName(),
                    "' must be the material-fraction functor used by the low-Mach thermodynamic "
                    "state, which is currently '",
-                   _low_mach_enthalpy_state->materialFractionName(),
+                   material_fraction_name,
                    "'.");
 
       if (material_indicator_corrector->sourceSpName() != _low_mach_divergence_source->sourceName())
@@ -917,14 +1012,13 @@ ReducedPressurePIMPLESolve::validateLowMachEnthalpyOperators() const
                    "' as its implicit source coefficient so it discretizes "
                    "dH/dt + div(H u) - H div(u) = 0.");
     }
-    else if (level_set_corrector->materialFractionName() !=
-             _low_mach_enthalpy_state->materialFractionName())
+    else if (level_set_corrector->materialFractionName() != material_fraction_name)
       mooseError("Mass-conserved level set '",
                  level_set_corrector->variableName(),
                  "' reconstructs material-fraction functor '",
                  level_set_corrector->materialFractionName(),
                  "', but the low-Mach thermodynamic state uses '",
-                 _low_mach_enthalpy_state->materialFractionName(),
+                 material_fraction_name,
                  "'.");
 
     for (const auto * seeded_corrector : seededLevelSetCorrectors())
@@ -1001,11 +1095,49 @@ ReducedPressurePIMPLESolve::validateLowMachEnthalpyOperators() const
                    "' must consume the non-integrated mass-flux functor published by '",
                    _low_mach_mass_flux->name(),
                    "'.");
+      if (_low_mach_solve_for_enthalpy &&
+          enthalpy_advection->getParam<MooseFunctorName>("specific_enthalpy") !=
+              enthalpy_advection->variable().name())
+        mooseError("In enthalpy-primary mode the enthalpy advection kernel '",
+                   enthalpy_advection->name(),
+                   "' must advect the primary enthalpy variable itself, i.e. specific_enthalpy "
+                   "must be '",
+                   enthalpy_advection->variable().name(),
+                   "'.");
     }
 
   if (!enthalpy_advection_kernels)
     mooseError("The configured low-Mach energy system contains no "
                "LinearFVLowMachEnthalpyAdvection kernel.");
+
+  if (_low_mach_solve_for_enthalpy)
+  {
+    std::vector<LinearFVElementalKernel *> energy_elemental_kernels;
+    _problem.theWarehouse()
+        .query()
+        .condition<AttribThread>(0)
+        .condition<AttribSysNum>(_energy_sys_number)
+        .condition<AttribSystem>("LinearFVElementalKernel")
+        .queryInto(energy_elemental_kernels);
+
+    unsigned int energy_time_kernels = 0;
+    for (const auto * kernel : energy_elemental_kernels)
+      if (const auto * time_derivative = dynamic_cast<const LinearFVTimeDerivative *>(kernel))
+      {
+        ++energy_time_kernels;
+        if (!time_derivative->usesConservativeFactor(_low_mach_mass_flux->densityVariableName()))
+          mooseError("Enthalpy-primary energy time kernel '",
+                     time_derivative->name(),
+                     "' must use the advected-density factor '",
+                     _low_mach_mass_flux->densityVariableName(),
+                     "' with its old time states on the right-hand side "
+                     "(use_old_state_factor_for_rhs = true).");
+      }
+
+    if (!energy_time_kernels)
+      mooseError("The enthalpy-primary energy system contains no conservative "
+                 "LinearFVTimeDerivative kernel.");
+  }
 
   for (const auto * momentum_system : _momentum_systems)
   {
@@ -1464,7 +1596,7 @@ ReducedPressurePIMPLESolve::finalizeSolve(const bool converged)
   if (auto * sharp_rc = sharpInterfaceRC())
     sharp_rc->setSuppressExplicitHydrostaticPressureFlux(false);
 
-  if (converged && _low_mach_mass_flux)
+  if (converged && _low_mach_mass_flux && _low_mach_synchronize_density_to_eos)
   {
     _low_mach_mass_flux->synchronizeDensityToEOS();
     _problem.execute(EXEC_NONLINEAR);

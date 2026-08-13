@@ -22,7 +22,10 @@ LowMachEnthalpyThermodynamicsFunctorMaterial::validParams()
       "for the low-Mach gas/liquid/solid phase-change method.");
 
   params.addRequiredParam<MooseFunctorName>("material_fraction", "Gas/PCM material fraction.");
-  params.addRequiredParam<MooseFunctorName>("temperature", "Temperature.");
+  params.addParam<MooseFunctorName>("temperature", "Temperature (temperature-input mode).");
+  params.addParam<MooseFunctorName>("specific_enthalpy",
+                                    "Specific enthalpy (enthalpy-input mode). Exactly one of "
+                                    "'temperature' or 'specific_enthalpy' must be provided.");
   params.addRequiredParam<MooseFunctorName>("cp_gas", "Gas specific heat.");
   params.addRequiredParam<MooseFunctorName>("cp_solid", "Solid PCM specific heat.");
   params.addRequiredParam<MooseFunctorName>("cp_liquid", "Liquid PCM specific heat.");
@@ -68,6 +71,10 @@ LowMachEnthalpyThermodynamicsFunctorMaterial::validParams()
                                     "Carman-Kozeny denominator regularization.");
   params.addParam<std::string>(
       "dh_dT_name", "low_mach_dh_dT", "Name of the enthalpy temperature-derivative functor.");
+  params.addParam<std::string>("k_dT_dh_name",
+                               "low_mach_k_dT_dh",
+                               "Name of the thermal-conductivity-times-dT/dh functor used as the "
+                               "implicit enthalpy-conduction coefficient.");
   params.addParam<std::string>("dliquid_fraction_dh_name",
                                "low_mach_dliquid_fraction_dh",
                                "Name of the liquid-fraction enthalpy-derivative functor.");
@@ -85,7 +92,9 @@ LowMachEnthalpyThermodynamicsFunctorMaterial::LowMachEnthalpyThermodynamicsFunct
     const InputParameters & params)
   : FunctorMaterial(params),
     _material_fraction(getFunctor<Real>("material_fraction")),
-    _temperature(getFunctor<Real>("temperature")),
+    _temperature(isParamValid("temperature") ? &getFunctor<Real>("temperature") : nullptr),
+    _specific_enthalpy(isParamValid("specific_enthalpy") ? &getFunctor<Real>("specific_enthalpy")
+                                                         : nullptr),
     _cp_gas(getFunctor<Real>("cp_gas")),
     _cp_solid(getFunctor<Real>("cp_solid")),
     _cp_liquid(getFunctor<Real>("cp_liquid")),
@@ -103,6 +112,10 @@ LowMachEnthalpyThermodynamicsFunctorMaterial::LowMachEnthalpyThermodynamicsFunct
     _T_liquidus(getFunctor<Real>("T_liquidus")),
     _T_reference(getFunctor<Real>("T_reference"))
 {
+  if ((_temperature != nullptr) == (_specific_enthalpy != nullptr))
+    paramError("temperature",
+               "Exactly one of 'temperature' or 'specific_enthalpy' must be provided.");
+
   const auto thermodynamic_parameters = [this](const auto & r,
                                                const auto & state) -> LowMachEnthalpy::Parameters
   {
@@ -127,58 +140,64 @@ LowMachEnthalpyThermodynamicsFunctorMaterial::LowMachEnthalpyThermodynamicsFunct
     return p;
   };
 
-  addFunctorProperty<Real>(
-      getParam<std::string>("enthalpy_from_temperature_name"),
-      [this, thermodynamic_parameters](const auto & r, const auto & state) -> Real
-      {
-        return LowMachEnthalpy::enthalpyFromTemperature(_temperature(r, state),
-                                                        _material_fraction(r, state),
-                                                        thermodynamic_parameters(r, state));
-      });
-
-  const auto liquid_fraction_from_temperature =
-      [this, thermodynamic_parameters](const auto & r, const auto & state) -> Real
+  // Single internal enthalpy closure both input modes route through: in enthalpy-input mode the
+  // provided functor is the state; in temperature-input mode the exact forward map is applied.
+  const auto enthalpy = [this, thermodynamic_parameters](const auto & r, const auto & state) -> Real
   {
-    const auto p = thermodynamic_parameters(r, state);
-    const Real material_fraction = _material_fraction(r, state);
-    const Real enthalpy =
-        LowMachEnthalpy::enthalpyFromTemperature(_temperature(r, state), material_fraction, p);
-    return LowMachEnthalpy::liquidFractionFromEnthalpy(enthalpy, material_fraction, p);
+    if (_specific_enthalpy)
+      return (*_specific_enthalpy)(r, state);
+    return LowMachEnthalpy::enthalpyFromTemperature((*_temperature)(r, state),
+                                                    _material_fraction(r, state),
+                                                    thermodynamic_parameters(r, state));
+  };
+
+  // Temperature used for slope evaluations: the input functor in temperature-input mode, the
+  // exact inverse map of the enthalpy state in enthalpy-input mode (no round trip).
+  const auto temperature =
+      [this, thermodynamic_parameters, enthalpy](const auto & r, const auto & state) -> Real
+  {
+    if (_temperature)
+      return (*_temperature)(r, state);
+    return LowMachEnthalpy::temperatureFromEnthalpy(
+        enthalpy(r, state), _material_fraction(r, state), thermodynamic_parameters(r, state));
+  };
+
+  addFunctorProperty<Real>(getParam<std::string>("enthalpy_from_temperature_name"), enthalpy);
+
+  const auto liquid_fraction =
+      [this, thermodynamic_parameters, enthalpy](const auto & r, const auto & state) -> Real
+  {
+    return LowMachEnthalpy::liquidFractionFromEnthalpy(
+        enthalpy(r, state), _material_fraction(r, state), thermodynamic_parameters(r, state));
   };
 
   addFunctorProperty<Real>(
       getParam<std::string>("temperature_from_enthalpy_name"),
-      [this, thermodynamic_parameters](const auto & r, const auto & state) -> Real
+      [this, thermodynamic_parameters, enthalpy](const auto & r, const auto & state) -> Real
       {
-        const auto p = thermodynamic_parameters(r, state);
-        const Real material_fraction = _material_fraction(r, state);
-        const Real enthalpy =
-            LowMachEnthalpy::enthalpyFromTemperature(_temperature(r, state), material_fraction, p);
-        return LowMachEnthalpy::temperatureFromEnthalpy(enthalpy, material_fraction, p);
+        return LowMachEnthalpy::temperatureFromEnthalpy(
+            enthalpy(r, state), _material_fraction(r, state), thermodynamic_parameters(r, state));
       });
 
-  addFunctorProperty<Real>(getParam<std::string>("liquid_fraction_name"),
-                           liquid_fraction_from_temperature);
+  addFunctorProperty<Real>(getParam<std::string>("liquid_fraction_name"), liquid_fraction);
 
   addFunctorProperty<Real>(
       getParam<std::string>("density_name"),
-      [this, thermodynamic_parameters](const auto & r, const auto & state) -> Real
+      [this, thermodynamic_parameters, enthalpy](const auto & r, const auto & state) -> Real
       {
         const auto p = thermodynamic_parameters(r, state);
         const Real material_fraction = _material_fraction(r, state);
-        const Real enthalpy =
-            LowMachEnthalpy::enthalpyFromTemperature(_temperature(r, state), material_fraction, p);
-        const Real liquid_fraction =
-            LowMachEnthalpy::liquidFractionFromEnthalpy(enthalpy, material_fraction, p);
-        return LowMachEnthalpy::density(material_fraction, liquid_fraction, p);
+        const Real liquid_fraction_value =
+            LowMachEnthalpy::liquidFractionFromEnthalpy(enthalpy(r, state), material_fraction, p);
+        return LowMachEnthalpy::density(material_fraction, liquid_fraction_value, p);
       });
 
   addFunctorProperty<Real>(
       getParam<std::string>("specific_heat_name"),
-      [this, liquid_fraction_from_temperature](const auto & r, const auto & state) -> Real
+      [this, liquid_fraction](const auto & r, const auto & state) -> Real
       {
         return LowMachEnthalpy::threePhaseProperty(_material_fraction(r, state),
-                                                   liquid_fraction_from_temperature(r, state),
+                                                   liquid_fraction(r, state),
                                                    _cp_gas(r, state),
                                                    _cp_solid(r, state),
                                                    _cp_liquid(r, state));
@@ -186,10 +205,10 @@ LowMachEnthalpyThermodynamicsFunctorMaterial::LowMachEnthalpyThermodynamicsFunct
 
   addFunctorProperty<Real>(
       getParam<std::string>("thermal_conductivity_name"),
-      [this, liquid_fraction_from_temperature](const auto & r, const auto & state) -> Real
+      [this, liquid_fraction](const auto & r, const auto & state) -> Real
       {
         return LowMachEnthalpy::threePhaseProperty(_material_fraction(r, state),
-                                                   liquid_fraction_from_temperature(r, state),
+                                                   liquid_fraction(r, state),
                                                    _k_gas(r, state),
                                                    _k_solid(r, state),
                                                    _k_liquid(r, state));
@@ -197,10 +216,10 @@ LowMachEnthalpyThermodynamicsFunctorMaterial::LowMachEnthalpyThermodynamicsFunct
 
   addFunctorProperty<Real>(
       getParam<std::string>("dynamic_viscosity_name"),
-      [this, liquid_fraction_from_temperature](const auto & r, const auto & state) -> Real
+      [this, liquid_fraction](const auto & r, const auto & state) -> Real
       {
         return LowMachEnthalpy::threePhaseProperty(_material_fraction(r, state),
-                                                   liquid_fraction_from_temperature(r, state),
+                                                   liquid_fraction(r, state),
                                                    _mu_gas(r, state),
                                                    _mu_solid(r, state),
                                                    _mu_liquid(r, state));
@@ -209,13 +228,13 @@ LowMachEnthalpyThermodynamicsFunctorMaterial::LowMachEnthalpyThermodynamicsFunct
   const Real solid_drag_regularization = getParam<Real>("solid_drag_regularization");
   addFunctorProperty<Real>(
       getParam<std::string>("solid_drag_name"),
-      [this, liquid_fraction_from_temperature, solid_drag_regularization](
+      [this, liquid_fraction, solid_drag_regularization](
           const auto & r, const auto & state) -> Real
       {
         if (_dt <= 0.0)
           mooseError(name(), ": a positive time step is required for the solid drag coefficient.");
         return LowMachEnthalpy::solidDragCoefficient(_material_fraction(r, state),
-                                                     liquid_fraction_from_temperature(r, state),
+                                                     liquid_fraction(r, state),
                                                      _rho_solid(r, state),
                                                      _dt,
                                                      solid_drag_regularization);
@@ -223,35 +242,47 @@ LowMachEnthalpyThermodynamicsFunctorMaterial::LowMachEnthalpyThermodynamicsFunct
 
   addFunctorProperty<Real>(
       getParam<std::string>("dh_dT_name"),
-      [this, thermodynamic_parameters](const auto & r, const auto & state) -> Real
+      [this, thermodynamic_parameters, temperature](const auto & r, const auto & state) -> Real
       {
-        return LowMachEnthalpy::dEnthalpyDTemperature(_temperature(r, state),
+        return LowMachEnthalpy::dEnthalpyDTemperature(temperature(r, state),
+                                                      _material_fraction(r, state),
+                                                      thermodynamic_parameters(r, state));
+      });
+
+  addFunctorProperty<Real>(
+      getParam<std::string>("k_dT_dh_name"),
+      [this, thermodynamic_parameters, liquid_fraction, temperature](const auto & r,
+                                                                     const auto & state) -> Real
+      {
+        const Real conductivity =
+            LowMachEnthalpy::threePhaseProperty(_material_fraction(r, state),
+                                                liquid_fraction(r, state),
+                                                _k_gas(r, state),
+                                                _k_solid(r, state),
+                                                _k_liquid(r, state));
+        return conductivity /
+               LowMachEnthalpy::dEnthalpyDTemperature(temperature(r, state),
                                                       _material_fraction(r, state),
                                                       thermodynamic_parameters(r, state));
       });
 
   addFunctorProperty<Real>(
       getParam<std::string>("dliquid_fraction_dh_name"),
-      [this, thermodynamic_parameters](const auto & r, const auto & state) -> Real
+      [this, thermodynamic_parameters, enthalpy](const auto & r, const auto & state) -> Real
       {
-        const auto p = thermodynamic_parameters(r, state);
-        const Real material_fraction = _material_fraction(r, state);
-        const Real enthalpy =
-            LowMachEnthalpy::enthalpyFromTemperature(_temperature(r, state), material_fraction, p);
-        return LowMachEnthalpy::dLiquidFractionDEnthalpy(enthalpy, material_fraction, p);
+        return LowMachEnthalpy::dLiquidFractionDEnthalpy(
+            enthalpy(r, state), _material_fraction(r, state), thermodynamic_parameters(r, state));
       });
 
   addFunctorProperty<Real>(
       getParam<std::string>("volumetric_latent_enthalpy_name"),
-      [this, thermodynamic_parameters](const auto & r, const auto & state) -> Real
+      [this, thermodynamic_parameters, enthalpy](const auto & r, const auto & state) -> Real
       {
         const auto p = thermodynamic_parameters(r, state);
         const Real material_fraction = _material_fraction(r, state);
-        const Real enthalpy =
-            LowMachEnthalpy::enthalpyFromTemperature(_temperature(r, state), material_fraction, p);
-        const Real liquid_fraction =
-            LowMachEnthalpy::liquidFractionFromEnthalpy(enthalpy, material_fraction, p);
-        return LowMachEnthalpy::volumetricLatentEnthalpy(material_fraction, liquid_fraction, p);
+        const Real liquid_fraction_value =
+            LowMachEnthalpy::liquidFractionFromEnthalpy(enthalpy(r, state), material_fraction, p);
+        return LowMachEnthalpy::volumetricLatentEnthalpy(material_fraction, liquid_fraction_value, p);
       });
 
   addFunctorProperty<Real>(
