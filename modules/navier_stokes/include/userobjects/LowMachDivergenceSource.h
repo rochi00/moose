@@ -59,7 +59,6 @@ protected:
   const Moose::Functor<Real> & _temporary_density;
   const Moose::Functor<Real> & _eos_density;
   const Moose::Functor<Real> & _specific_enthalpy;
-  const Moose::Functor<Real> & _dliquid_fraction_dh;
   const MooseFunctorName _material_fraction_name;
   const Moose::Functor<Real> & _material_fraction;
   const Moose::Functor<Real> & _rho_solid;

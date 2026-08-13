@@ -593,6 +593,25 @@ ReducedPressurePIMPLESolve::massConservedLevelSetCorrector(
   return corrector_match;
 }
 
+std::vector<MassConservedLevelSetCorrector *>
+ReducedPressurePIMPLESolve::seededLevelSetCorrectors() const
+{
+  std::vector<UserObject *> objs;
+  _problem.theWarehouse()
+      .query()
+      .condition<AttribSystem>("UserObject")
+      .condition<AttribThread>(0)
+      .queryInto(objs);
+
+  std::vector<MassConservedLevelSetCorrector *> seeded_correctors;
+  for (const auto & obj : objs)
+    if (auto * corrector = dynamic_cast<MassConservedLevelSetCorrector *>(obj);
+        corrector && corrector->seedsFromVolumeFraction())
+      seeded_correctors.push_back(corrector);
+
+  return seeded_correctors;
+}
+
 void
 ReducedPressurePIMPLESolve::preSolveSetup(const SolverParams & /* solver_params */)
 {
@@ -864,7 +883,10 @@ ReducedPressurePIMPLESolve::validateLowMachEnthalpyOperators() const
                      "material indicator, but multiple interface correctors are active.");
         material_indicator_corrector = corrector;
       }
-      if (auto * corrector = massConservedLevelSetCorrector(active_scalar_system->name()))
+      // Seeded (S-CLSVOF) correctors slave their level set to a transported volume fraction;
+      // they are not transported material indicators and are validated separately below.
+      if (auto * corrector = massConservedLevelSetCorrector(active_scalar_system->name());
+          corrector && !corrector->seedsFromVolumeFraction())
       {
         if (material_indicator_corrector || level_set_corrector)
           mooseError("The low-Mach enthalpy path requires exactly one transported gas/PCM "
@@ -904,6 +926,28 @@ ReducedPressurePIMPLESolve::validateLowMachEnthalpyOperators() const
                  "', but the low-Mach thermodynamic state uses '",
                  _low_mach_enthalpy_state->materialFractionName(),
                  "'.");
+
+    for (const auto * seeded_corrector : seededLevelSetCorrectors())
+    {
+      if (material_indicator_corrector &&
+          seeded_corrector->coupledVolumeFractionName() !=
+              material_indicator_corrector->variableName())
+        mooseError("Seeded level-set corrector '",
+                   seeded_corrector->name(),
+                   "' must seed from the transported material indicator '",
+                   material_indicator_corrector->variableName(),
+                   "', but it couples to '",
+                   seeded_corrector->coupledVolumeFractionName(),
+                   "'.");
+      for (const auto * active_scalar_system : _active_scalar_systems)
+        if (seeded_corrector->systemName() == active_scalar_system->name())
+          mooseError("Seeded level-set corrector '",
+                     seeded_corrector->name(),
+                     "' operates on active scalar system '",
+                     seeded_corrector->systemName(),
+                     "'. A level set seeded from a volume fraction is slaved to it and must not "
+                     "be a transported indicator system.");
+    }
 
     std::vector<LinearFVFluxKernel *> mass_flux_kernels;
     _problem.theWarehouse()
@@ -1718,6 +1762,12 @@ ReducedPressurePIMPLESolve::finalizeVolumeFractionTransportState()
   for (const auto & system_name : _active_scalar_system_names)
     if (auto * corrector = sharpInterfaceVOFCorrector(system_name))
       corrector->refreshPublishedRhoPhi();
+
+  // Re-seed and redistance any slaved S-CLSVOF level sets from the freshly transported
+  // volume fraction so downstream consumers (e.g. the CSF curvature) see a signed
+  // distance consistent with this outer iteration's interface position.
+  for (auto * corrector : seededLevelSetCorrectors())
+    corrector->correct();
 }
 
 std::pair<unsigned int, Real>

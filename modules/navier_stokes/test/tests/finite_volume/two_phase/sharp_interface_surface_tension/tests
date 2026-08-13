@@ -1,0 +1,24 @@
+[Tests]
+  [static_drop_phi_curvature]
+    type = CSVDiff
+    input = static_drop.i
+    csvdiff = static_drop_out.csv
+    requirement = 'The system shall compute the CSF curvature from a seeded, redistanced '
+                  'signed-distance level set while localizing the capillary force with the '
+                  'sharp volume-fraction gradient, reproducing the Young-Laplace pressure '
+                  'jump for a static circular drop.'
+    max_threads = 1
+    abs_zero = 1e-9
+  []
+  [static_drop_alpha_curvature]
+    type = CSVDiff
+    input = static_drop.i
+    cli_args = "Physics/NavierStokes/ConservativeSharpInterfaceFlowSegregated/flow/surface_tension_curvature_functor=''
+                Outputs/file_base=static_drop_alpha_out"
+    csvdiff = static_drop_alpha_out.csv
+    requirement = 'The system shall default the CSF curvature normal to the volume-fraction '
+                  'gradient when no dedicated curvature functor is supplied.'
+    max_threads = 1
+    abs_zero = 1e-9
+  []
+[]

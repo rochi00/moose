@@ -48,6 +48,7 @@ initial_liquid_height = 0.30
 initial_metal_height = 0.45
 expected_final_height = 0.4375
 cell_height = ${fparse 1.0 / Ny}
+interface_width = ${fparse 2.0 * cell_height}
 gas_inflow_specific_enthalpy = ${fparse cp_gas * (T_cold - T_reference)}
 
 [Mesh]
@@ -64,11 +65,17 @@ gas_inflow_specific_enthalpy = ${fparse cp_gas * (T_cold - T_reference)}
 []
 
 [Problem]
-  linear_sys_names = 'u_system v_system pressure_system alpha_system mass_system energy_system'
+  linear_sys_names = 'u_system v_system pressure_system alpha_system mass_system energy_system level_set_system'
   previous_nl_solution_required = true
 []
 
 [Variables]
+  # Slaved S-CLSVOF level set: seeded from the MULES alpha and redistanced each outer
+  # iteration; it carries no mass and only supplies the CSF curvature normal.
+  [level_set_phi]
+    type = MooseLinearVariableFVReal
+    solver_sys = level_set_system
+  []
   [rho_adv]
     type = MooseLinearVariableFVReal
     solver_sys = mass_system
@@ -108,6 +115,14 @@ gas_inflow_specific_enthalpy = ${fparse cp_gas * (T_cold - T_reference)}
     symbol_names = 'metal_height dy'
     symbol_values = '${initial_metal_height} ${cell_height}'
   []
+  # Signed distance to the initially horizontal free surface (positive in the metal);
+  # the corrector re-seeds phi from alpha at INITIAL anyway.
+  [initial_level_set]
+    type = ParsedFunction
+    expression = 'metal_height - y'
+    symbol_names = metal_height
+    symbol_values = '${initial_metal_height}'
+  []
   [initial_temperature]
     type = ParsedFunction
     expression = 'if(y <= liquid_height, T_liquid, T_other)'
@@ -127,6 +142,11 @@ gas_inflow_specific_enthalpy = ${fparse cp_gas * (T_cold - T_reference)}
 []
 
 [ICs]
+  [level_set]
+    type = FunctionIC
+    variable = level_set_phi
+    function = initial_level_set
+  []
   [rho_adv]
     type = FunctionIC
     variable = rho_adv
@@ -194,6 +214,26 @@ gas_inflow_specific_enthalpy = ${fparse cp_gas * (T_cold - T_reference)}
     functor_symbols = 'H fl'
     expression = 'H * (1 - fl)'
   []
+  # Regularized Heaviside of the slaved level set (corrector bookkeeping only;
+  # thermodynamics and mixture properties stay MULES-alpha-based).
+  [alpha_from_phi]
+    type = ParsedFunctorMaterial
+    property_name = alpha_from_phi
+    functor_names = level_set_phi
+    functor_symbols = phi
+    expression = 'if(phi <= -${interface_width}, 0, '
+                 'if(phi >= ${interface_width}, 1, '
+                 '0.5 * (1 + phi / ${interface_width} + '
+                 'sin(pi * phi / ${interface_width}) / pi)))'
+  []
+  [liquid_surface_tension]
+    type = ParsedFunctorMaterial
+    property_name = liquid_surface_tension
+    functor_names = low_mach_liquid_fraction
+    functor_symbols = fl
+    # Suppress capillary forcing after the adjacent metal has solidified.
+    expression = '0.87 * fl'
+  []
 []
 
 [Physics]
@@ -207,6 +247,8 @@ gas_inflow_specific_enthalpy = ${fparse cp_gas * (T_cold - T_reference)}
         dynamic_viscosity = low_mach_dynamic_viscosity
         volume_fraction_functor = alpha
         gravity = '0 0 0'
+        surface_tension_coefficient = liquid_surface_tension
+        surface_tension_curvature_functor = level_set_phi
         initial_velocity = '0 0 0'
         initial_pressure = pressure_initial
 
@@ -361,6 +403,20 @@ gas_inflow_specific_enthalpy = ${fparse cp_gas * (T_cold - T_reference)}
 []
 
 [UserObjects]
+  # Slaved level set: seeded from alpha at INITIAL; the executioner re-seeds and
+  # redistances it after each outer-iteration volume-fraction solve.
+  [level_set_correction]
+    type = MassConservedLevelSetCorrector
+    level_set_variable = level_set_phi
+    coupled_volume_fraction = alpha
+    seed_level_set_from_volume_fraction = true
+    interface_width = ${interface_width}
+    redistance_iterations = 10
+    material_fraction = alpha_from_phi
+    material_density = rho_liquid
+    volumetric_face_flux = vof_transport_phi
+    execute_on = 'INITIAL'
+  []
   [mass_flux]
     type = LowMachImplicitMassFlux
     system = mass_system
@@ -397,7 +453,6 @@ gas_inflow_specific_enthalpy = ${fparse cp_gas * (T_cold - T_reference)}
     temporary_density = rho_adv
     eos_density = low_mach_density
     specific_enthalpy = low_mach_enthalpy_from_temperature
-    dliquid_fraction_dh = low_mach_dliquid_fraction_dh
     material_fraction = alpha
     rho_solid = rho_solid
     rho_liquid = rho_liquid

@@ -306,7 +306,6 @@
     temporary_density = rho_adv
     eos_density = low_mach_density
     specific_enthalpy = low_mach_enthalpy_from_temperature
-    dliquid_fraction_dh = low_mach_dliquid_fraction_dh
     material_fraction = alpha
     rho_solid = rho_solid
     rho_liquid = rho_liquid

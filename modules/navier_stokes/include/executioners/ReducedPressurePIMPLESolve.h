@@ -124,6 +124,7 @@ private:
                                const Real global_time_old);
   MassConservedLevelSetCorrector *
   massConservedLevelSetCorrector(const SolverSystemName & system_name) const;
+  std::vector<MassConservedLevelSetCorrector *> seededLevelSetCorrectors() const;
   ConservativeSharpInterfaceVOFMULESCorrector *
   sharpInterfaceVOFCorrector(const SolverSystemName & system_name) const;
   void finalizeVolumeFractionTransportState();

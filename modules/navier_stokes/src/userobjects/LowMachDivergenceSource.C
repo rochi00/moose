@@ -38,9 +38,6 @@ LowMachDivergenceSource::validParams()
   params.addRequiredParam<MooseFunctorName>("eos_density", "Current thermodynamic EOS density.");
   params.addRequiredParam<MooseFunctorName>("specific_enthalpy",
                                             "Current exact specific enthalpy.");
-  params.addRequiredParam<MooseFunctorName>(
-      "dliquid_fraction_dh",
-      "Exact current derivative of liquid fraction with respect to enthalpy.");
   params.addRequiredParam<MooseFunctorName>("material_fraction", "Gas/PCM material fraction.");
   params.addRequiredParam<MooseFunctorName>("rho_solid", "Solid PCM density.");
   params.addRequiredParam<MooseFunctorName>("rho_liquid", "Liquid PCM density.");
@@ -65,7 +62,6 @@ LowMachDivergenceSource::LowMachDivergenceSource(const InputParameters & params)
     _temporary_density(getFunctor<Real>("temporary_density")),
     _eos_density(getFunctor<Real>("eos_density")),
     _specific_enthalpy(getFunctor<Real>("specific_enthalpy")),
-    _dliquid_fraction_dh(getFunctor<Real>("dliquid_fraction_dh")),
     _material_fraction_name(getParam<MooseFunctorName>("material_fraction")),
     _material_fraction(getFunctor<Real>("material_fraction")),
     _rho_solid(getFunctor<Real>("rho_solid")),
@@ -224,8 +220,6 @@ LowMachDivergenceSource::publish()
 
   const auto state = Moose::currentState();
   const auto coefficients = _time_integrator->timeDerivativeCoefficients();
-  const bool backward_euler =
-      coefficients.size() == 2 && coefficients[0] == 1.0 && coefficients[1] == -1.0;
   for (const auto * elem_info : _fe_problem.mesh().elemInfoVector())
   {
     const Elem * const elem = elem_info->elem();
@@ -277,22 +271,26 @@ LowMachDivergenceSource::publish()
     const Real material_fraction = _material_fraction(elem_arg, state);
     const Real rho_solid = _rho_solid(elem_arg, state);
     const Real rho_liquid = _rho_liquid(elem_arg, state);
+    // Exact-secant construction for every time integrator: the material enthalpy is stepped
+    // back by the one-step increment dt*q/rho and the divergence follows from the exact
+    // phi(h) map difference. This is exactly compatible with backward-Euler mass transport
+    // and remains a bounded first-order source for multistep integrators. The instantaneous
+    // tangent form dphi/dh * q must NOT be used here: a solidifying cell enters the mushy
+    // range at the liquidus edge, where dphi/dh = (rho_liquid/rho_solid)/(h_liquid-h_solid).
+    // For rho_solid < rho_liquid that tangent overshoots the mean slope by rho_liquid/
+    // rho_solid, over-expelling volume; the subsequent EOS synchronization re-injects the
+    // mass mismatch at the cell enthalpy, creating energy, remelting the cell, and locking
+    // the solidification front (frozen-front failure of the expansion Stefan problem).
     const Real source =
-        backward_euler ? LowMachEnthalpy::backwardEulerDivergenceSource(material_fraction,
-                                                                        eos_density,
-                                                                        rho_solid,
-                                                                        rho_liquid,
-                                                                        current_enthalpy,
-                                                                        _h_solid(elem_arg, state),
-                                                                        _h_liquid(elem_arg, state),
-                                                                        heating_rate,
-                                                                        _dt)
-                       : LowMachEnthalpy::divergenceSource(material_fraction,
-                                                           eos_density,
-                                                           rho_solid,
-                                                           rho_liquid,
-                                                           _dliquid_fraction_dh(elem_arg, state),
-                                                           heating_rate);
+        LowMachEnthalpy::backwardEulerDivergenceSource(material_fraction,
+                                                       eos_density,
+                                                       rho_solid,
+                                                       rho_liquid,
+                                                       current_enthalpy,
+                                                       _h_solid(elem_arg, state),
+                                                       _h_liquid(elem_arg, state),
+                                                       heating_rate,
+                                                       _dt);
 
     if (!std::isfinite(source))
       mooseError(name(), ": non-finite divergence source produced in element ", elem->id(), ".");

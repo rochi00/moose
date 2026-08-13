@@ -72,11 +72,17 @@ WCNSLinearFVConservativeSharpInterfaceFlowPhysics::validParams()
       "surface_tension_coefficient",
       "",
       "Surface-tension coefficient functor. Leave empty to disable capillary forcing.");
+  params.addParam<MooseFunctorName>(
+      "surface_tension_curvature_functor",
+      "",
+      "Optional functor whose normalized least-squares gradient defines the interface normal in "
+      "the CSF curvature (e.g. a signed-distance level set positive in the volume-fraction-1 "
+      "phase); defaults to the volume-fraction functor.");
   params.addParamNamesToGroup(
       "create_geometry_functors volume_fraction_functor geometry_delta_n "
       "clip_volume_fraction_for_geometry "
       "geometry_alpha_lower_bound geometry_alpha_upper_bound near_interface_lower "
-      "near_interface_upper surface_tension_coefficient",
+      "near_interface_upper surface_tension_coefficient surface_tension_curvature_functor",
       "Sharp Interface Geometry");
 
   return params;
@@ -247,6 +253,8 @@ WCNSLinearFVConservativeSharpInterfaceFlowPhysics::setRhieChowUserObjectParams(
 
   const auto surface_tension_coefficient =
       getParam<MooseFunctorName>("surface_tension_coefficient");
+  const auto surface_tension_curvature_functor =
+      getParam<MooseFunctorName>("surface_tension_curvature_functor");
   if (!surface_tension_coefficient.empty())
   {
     const auto volume_fraction_functor = getParam<MooseFunctorName>("volume_fraction_functor");
@@ -258,7 +266,14 @@ WCNSLinearFVConservativeSharpInterfaceFlowPhysics::setRhieChowUserObjectParams(
     params.set<MooseFunctorName>("surface_tension_coefficient") = surface_tension_coefficient;
     params.set<MooseFunctorName>("surface_tension_volume_fraction_functor") =
         volume_fraction_functor;
+    if (!surface_tension_curvature_functor.empty())
+      params.set<MooseFunctorName>("surface_tension_curvature_functor") =
+          surface_tension_curvature_functor;
   }
+  else if (!surface_tension_curvature_functor.empty())
+    paramError("surface_tension_curvature_functor",
+               "surface_tension_curvature_functor requires surface_tension_coefficient to be "
+               "set.");
 }
 
 bool

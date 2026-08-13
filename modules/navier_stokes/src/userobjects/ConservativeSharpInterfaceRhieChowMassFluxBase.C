@@ -176,6 +176,13 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::validParams()
                                     "",
                                     "Volume-fraction functor used to compute the least-squares "
                                     "alpha gradient and curvature for surface tension.");
+  params.addParam<MooseFunctorName>(
+      "surface_tension_curvature_functor",
+      "",
+      "Optional functor whose normalized least-squares gradient defines the interface normal in "
+      "the CSF curvature (e.g. a signed-distance level set positive in the "
+      "volume-fraction-1 phase); defaults to surface_tension_volume_fraction_functor. Force "
+      "localization keeps using the volume-fraction gradient.");
   params.set<MooseEnum>("pressure_projection_method") =
       MooseEnum("standard consistent", "consistent");
 
@@ -197,6 +204,8 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::ConservativeSharpInterfaceRhieCh
     _surface_tension_coefficient_name(getParam<MooseFunctorName>("surface_tension_coefficient")),
     _surface_tension_volume_fraction_name(
         getParam<MooseFunctorName>("surface_tension_volume_fraction_functor")),
+    _surface_tension_curvature_name(
+        getParam<MooseFunctorName>("surface_tension_curvature_functor")),
     _vof_rho_phi(nullptr)
 {
   for (const auto tid : make_range(libMesh::n_threads()))
@@ -585,10 +594,19 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::initialSetup()
                "Surface tension requires both surface_tension_coefficient and "
                "surface_tension_volume_fraction_functor.");
 
+  if (!_surface_tension_curvature_name.empty() && !all_surface_tension_params)
+    paramError("surface_tension_curvature_functor",
+               "surface_tension_curvature_functor requires surface_tension_coefficient and "
+               "surface_tension_volume_fraction_functor to be set.");
+
   if (all_surface_tension_params)
   {
     _surface_tension_coefficient = &getFunctor<Real>(_surface_tension_coefficient_name);
     _surface_tension_volume_fraction = &getFunctor<Real>(_surface_tension_volume_fraction_name);
+    _surface_tension_curvature =
+        _surface_tension_curvature_name.empty()
+            ? &getFunctor<Real>(_surface_tension_volume_fraction_name)
+            : &getFunctor<Real>(_surface_tension_curvature_name);
   }
 }
 
@@ -1124,7 +1142,7 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::computeLeastSquaresCellInterface
     return 0.0;
 
   const RealVectorValue elem_gradient =
-      computeLeastSquaresCellGradient(*_surface_tension_volume_fraction, elem_info, time_arg);
+      computeLeastSquaresCellGradient(*_surface_tension_curvature, elem_info, time_arg);
 
   Real interface_normal_flux = 0.0;
   for (const auto side : make_range(elem->n_sides()))
@@ -1139,7 +1157,7 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::computeLeastSquaresCellInterface
       const ElemInfo * const neighbor_info =
           fi_loc->elemPtr() == elem ? fi_loc->neighborInfo() : fi_loc->elemInfo();
       const RealVectorValue neighbor_gradient = computeLeastSquaresCellGradient(
-          *_surface_tension_volume_fraction, *neighbor_info, time_arg);
+          *_surface_tension_curvature, *neighbor_info, time_arg);
       Moose::FV::interpolate(Moose::FV::InterpMethod::Average,
                              face_gradient,
                              elem_gradient,

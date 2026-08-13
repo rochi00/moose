@@ -237,7 +237,6 @@ rho_liquid = 2475
     temporary_density = rho_adv
     eos_density = low_mach_density
     specific_enthalpy = low_mach_enthalpy_from_temperature
-    dliquid_fraction_dh = low_mach_dliquid_fraction_dh
     material_fraction = alpha
     rho_solid = rho_solid
     rho_liquid = rho_liquid
@@ -248,8 +247,27 @@ rho_liquid = 2475
 
 [Executioner]
   type = ReducedPressurePIMPLE
-  scheme = bdf2
   rhie_chow_user_object = ins_rhie_chow_interpolator
+
+  # The temporary density is advected with donor-cell upwinding, which is an M-matrix
+  # (monotone at any CFL) only under backward Euler. BDF2's -1/3 * rho^(n-1) history
+  # term is not bounded and violates the EOS density bounds at the near-singular
+  # Stefan startup where the interface CFL approaches 1 (the reference low-Mach
+  # enthalpy method advances the mass equation with a separate bounded explicit
+  # RK2-CUI scheme for the same reason). The enthalpy shares backward Euler because
+  # the exact-secant phase-change divergence source is compatible with the mass
+  # update only when both equations use the same backward-Euler step. Momentum and
+  # pressure keep BDF2.
+  [TimeIntegrators]
+    [mass_backward_euler]
+      type = ImplicitEuler
+      variables = 'rho_adv T'
+    []
+    [bdf2]
+      type = BDF2
+      variables = 'vel_x pressure'
+    []
+  []
 
   momentum_systems = u_system
   pressure_system = pressure_system

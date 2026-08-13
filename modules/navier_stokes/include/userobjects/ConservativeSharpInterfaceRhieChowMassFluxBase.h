@@ -211,10 +211,12 @@ protected:
   const MooseFunctorName _vof_rho_phi_name;
   const MooseFunctorName _surface_tension_coefficient_name;
   const MooseFunctorName _surface_tension_volume_fraction_name;
+  const MooseFunctorName _surface_tension_curvature_name;
 
   const Moose::Functor<Real> * _vof_rho_phi;
   const Moose::Functor<Real> * _surface_tension_coefficient = nullptr;
   const Moose::Functor<Real> * _surface_tension_volume_fraction = nullptr;
+  const Moose::Functor<Real> * _surface_tension_curvature = nullptr;
   bool _vof_transport_phi_valid = false;
   bool _corrected_face_phi_seeded = false;
   bool _suppress_explicit_hydrostatic_pressure_flux = false;

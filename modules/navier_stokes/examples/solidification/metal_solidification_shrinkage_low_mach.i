@@ -238,6 +238,7 @@ gas_inflow_specific_enthalpy = ${fparse cp_gas * (T_cold - T_reference)}
         volume_fraction_functor = alpha
         gravity = '0 -9.81 0'
         surface_tension_coefficient = liquid_surface_tension
+        surface_tension_curvature_functor = level_set_phi
         initial_velocity = '0 0 0'
         initial_pressure = pressure_initial
 
@@ -431,7 +432,6 @@ gas_inflow_specific_enthalpy = ${fparse cp_gas * (T_cold - T_reference)}
     temporary_density = rho_adv
     eos_density = low_mach_density
     specific_enthalpy = low_mach_enthalpy_from_temperature
-    dliquid_fraction_dh = low_mach_dliquid_fraction_dh
     material_fraction = alpha
     rho_solid = rho_solid
     rho_liquid = rho_liquid

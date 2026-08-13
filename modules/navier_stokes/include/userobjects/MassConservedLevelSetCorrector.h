@@ -57,6 +57,7 @@ public:
     return _coupled_volume_fraction_name;
   }
   bool usesCoupledVolumeFraction() const { return _coupled_volume_fraction != nullptr; }
+  bool seedsFromVolumeFraction() const { return _seed_from_volume_fraction; }
   Real normalizedUpdate() const { return _last_normalized_update; }
 
 protected:
