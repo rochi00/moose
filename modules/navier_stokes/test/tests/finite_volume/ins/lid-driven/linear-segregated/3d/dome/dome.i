@@ -11,6 +11,21 @@ cylinder_inner_radius = '${fparse 23.75 / 2}'
 cylinder_height = 14.40
 boundary_layer_cell_size = 0.25 # meters
 
+# Heights of the six wall temperature sensors, three on each side (y > 0 and y < 0) of the
+# x = 0 plane: two on the cylinder wall and one on the dome cap
+sensor_z_low = 0.9144 # m (3 ft)
+sensor_z_mid = 10.668 # m (35 ft)
+sensor_z_cap = 25.60 # m
+# Horizontal radius of the dome cap (a hemisphere of radius cylinder_inner_radius centered at
+# z = cylinder_height) at the cap sensor height
+sensor_r_cap = '${fparse sqrt(cylinder_inner_radius^2 - (sensor_z_cap - cylinder_height)^2)}'
+
+# Measured interior wall surface temperatures at the six sensors. Columns: time (s, simulation
+# time, which restarted inputs continue rather than reset) and T1 ... T6 (K), ordered like
+# sensor_one ... sensor_six. Values between rows are interpolated linearly in time; outside the
+# time range the first or last row is held.
+wall_sensor_data = 'wall_sensors.csv'
+
 # air
 rho = 1.177
 mu = 1.846e-5
@@ -18,43 +33,16 @@ k = .0262
 cp = 1006
 beta = 3.33e-3
 alpha = '${fparse k / (cp * rho)}'
-nu = '${fparse mu / rho}'
-
-# Dimensionless numbers
-L = 10
-Re = '${fparse L * velocity_inlet_magnitude / nu}'
-Pr = '${fparse cp * mu / k}'
-
-# mixed laminar-turbulent forced convection flat plate correlation
-Re_crit = 5e5
-Nu_in = '${fparse (.037 * Re^(4/5) - .664 * Re_crit^(1/2)) * Pr^(1/3)}'
-h_in = '${fparse Nu_in * k / L}'
 
 T_0 = '${units 60 degF -> K}'
 # mau stands for Makeup-Air-Unit, e.g. the thing that brings in air from outside the dome
 T_mau = '${units 68 degF -> K}'
 reactor_load = 300e3 # W
-# Parameter range from 45F to 68F
-T_outside_air = '${units 45 degF -> K}'
 
 # Driver inputs define the thermostat logic with these symbols:
 # T_heat_trigger
 # T_cooling_trigger
 
-# Dome wall thermal resistance model
-h_out = 10 # W/m^2/K, outdoor convection coefficient. Could be larger if there's a lot of wind
-concrete_thickness = 0.305 # m
-concrete_k = 1.8 # W/m/K
-cellulose_joint_thickness = 0.013 # m
-cellulose_joint_k = 0.2 # W/m/K
-steel_thickness = 0.025 # m
-steel_k = 50 # W/m/K
-
-R_concrete = '${fparse concrete_thickness / concrete_k}'
-R_cellulose_joint = '${fparse cellulose_joint_thickness / cellulose_joint_k}'
-R_steel = '${fparse steel_thickness / steel_k}'
-R_dome_structure = '${fparse R_concrete + R_cellulose_joint + R_steel}'
-h_dome_structure = '${fparse 1 / (1/h_out + R_dome_structure + 1/h_in)}'
 initial_dt = .4
 
 # turbulence parameters
@@ -461,6 +449,69 @@ ahu_heating = '${fparse 2*450 * 10^3}' # Watts
     type = PostprocessorFunction
     pp = ahu_on
   []
+
+  [wall_sensor_T1]
+    type = PiecewiseLinear
+    data_file = ${wall_sensor_data}
+    format = columns
+    x_title = time
+    y_title = T1
+  []
+  [wall_sensor_T2]
+    type = PiecewiseLinear
+    data_file = ${wall_sensor_data}
+    format = columns
+    x_title = time
+    y_title = T2
+  []
+  [wall_sensor_T3]
+    type = PiecewiseLinear
+    data_file = ${wall_sensor_data}
+    format = columns
+    x_title = time
+    y_title = T3
+  []
+  [wall_sensor_T4]
+    type = PiecewiseLinear
+    data_file = ${wall_sensor_data}
+    format = columns
+    x_title = time
+    y_title = T4
+  []
+  [wall_sensor_T5]
+    type = PiecewiseLinear
+    data_file = ${wall_sensor_data}
+    format = columns
+    x_title = time
+    y_title = T5
+  []
+  [wall_sensor_T6]
+    type = PiecewiseLinear
+    data_file = ${wall_sensor_data}
+    format = columns
+    x_title = time
+    y_title = T6
+  []
+  # Inverse distance weighted interpolation of the six wall sensor temperatures, with weights
+  # 1 / (d^2 + eps) where d is the distance to the sensor's point on the interior wall surface.
+  # The squared-distance weighting reproduces each sensor value at its point and blends smoothly
+  # between sensors. eps = 1e-6 m^2 (a 1 mm length) only guards against division by zero at a
+  # sensor point; it is negligible relative to the 0.25 m wall cells.
+  [wall_temperature]
+    type = ParsedFunction
+    expression = 'w1 := 1 / (x^2 + (y - R)^2 + (z - z_low)^2 + eps);
+                  w2 := 1 / (x^2 + (y - R)^2 + (z - z_mid)^2 + eps);
+                  w3 := 1 / (x^2 + (y - r_cap)^2 + (z - z_cap)^2 + eps);
+                  w4 := 1 / (x^2 + (y + R)^2 + (z - z_low)^2 + eps);
+                  w5 := 1 / (x^2 + (y + R)^2 + (z - z_mid)^2 + eps);
+                  w6 := 1 / (x^2 + (y + r_cap)^2 + (z - z_cap)^2 + eps);
+                  (w1 * T1 + w2 * T2 + w3 * T3 + w4 * T4 + w5 * T5 + w6 * T6) /
+                  (w1 + w2 + w3 + w4 + w5 + w6)'
+    symbol_names = 'R r_cap z_low z_mid z_cap eps T1 T2 T3 T4 T5 T6'
+    symbol_values = '${cylinder_inner_radius} ${sensor_r_cap} ${sensor_z_low} ${sensor_z_mid}
+                     ${sensor_z_cap} 1e-6 wall_sensor_T1 wall_sensor_T2 wall_sensor_T3
+                     wall_sensor_T4 wall_sensor_T5 wall_sensor_T6'
+  []
 []
 
 [FunctorMaterials]
@@ -645,13 +696,11 @@ ahu_heating = '${fparse 2*450 * 10^3}' # Watts
     variable = T_fluid
     functor = reactor_heat_flux
   []
-  [T_cold]
-    type = LinearFVConvectiveHeatTransferBC
+  [T_wall]
+    type = LinearFVAdvectionDiffusionFunctorDirichletBC
     boundary = 'air_wall_boundary'
-    T_solid = ${T_outside_air}
-    T_fluid = T_fluid
     variable = T_fluid
-    h = ${h_dome_structure}
+    functor = wall_temperature
   []
 
   # ahu off
@@ -938,32 +987,32 @@ ahu_heating = '${fparse 2*450 * 10^3}' # Watts
   [sensor_one]
     type = PointValue
     variable = T_fluid
-    point = '0 ${fparse cylinder_inner_radius - boundary_layer_cell_size/2} 0.9144'
+    point = '0 ${fparse cylinder_inner_radius - boundary_layer_cell_size/2} ${sensor_z_low}'
   []
   [sensor_two]
     type = PointValue
     variable = T_fluid
-    point = '0 ${fparse cylinder_inner_radius - boundary_layer_cell_size/2} 10.668'
+    point = '0 ${fparse cylinder_inner_radius - boundary_layer_cell_size/2} ${sensor_z_mid}'
   []
   [sensor_three]
     type = PointValue
     variable = T_fluid
-    point = '0 ${fparse sqrt(cylinder_inner_radius^2 - (25.60 - cylinder_height)^2) - boundary_layer_cell_size/2} 25.60'
+    point = '0 ${fparse sensor_r_cap - boundary_layer_cell_size/2} ${sensor_z_cap}'
   []
   [sensor_four]
     type = PointValue
     variable = T_fluid
-    point = '0 ${fparse -(cylinder_inner_radius - boundary_layer_cell_size/2)} 0.9144'
+    point = '0 ${fparse -(cylinder_inner_radius - boundary_layer_cell_size/2)} ${sensor_z_low}'
   []
   [sensor_five]
     type = PointValue
     variable = T_fluid
-    point = '0 ${fparse -(cylinder_inner_radius - boundary_layer_cell_size/2)} 10.668'
+    point = '0 ${fparse -(cylinder_inner_radius - boundary_layer_cell_size/2)} ${sensor_z_mid}'
   []
   [sensor_six]
     type = PointValue
     variable = T_fluid
-    point = '0 ${fparse -(sqrt(cylinder_inner_radius^2 - (25.60 - cylinder_height)^2) - boundary_layer_cell_size/2)} 25.60'
+    point = '0 ${fparse -(sensor_r_cap - boundary_layer_cell_size/2)} ${sensor_z_cap}'
   []
   [sensor_avg]
     type = ParsedPostprocessor
