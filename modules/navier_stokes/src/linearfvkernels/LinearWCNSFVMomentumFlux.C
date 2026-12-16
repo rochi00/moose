@@ -372,6 +372,9 @@ void
 LinearWCNSFVMomentumFlux::setupFaceData(const FaceInfo * face_info)
 {
   LinearFVFluxKernel::setupFaceData(face_info);
+  // The assembly loop injects the face area only after setupFaceData() returns (see
+  // ComputeLinearFVFaceThread), so refresh it here before the normalization below reads it.
+  _current_face_area = face_info->faceArea() * face_info->faceCoord();
 
   // Multiplier that ensures the normal of the boundary always points outwards, even in cases
   // when the boundary is within the mesh.

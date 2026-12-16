@@ -193,8 +193,10 @@ divergenceSource(const Real material_fraction,
  * Backward-Euler phase-change divergence compatible with implicit conservative mass transport.
  *
  * The conservative enthalpy balance supplies the end-of-step volumetric heating rate q. Backward
- * Euler gives h_old_material = h_new - dt q / rho_new. The exact enthalpy-to-liquid-fraction map
- * then gives the density before the thermodynamic update. For
+ * Euler gives h_old_material = h_new - dt q / rho, in which rho must be the density the
+ * conservative enthalpy time derivative was assembled with (step_back_density): under end-of-step
+ * EOS synchronization this is the EOS density; without it, the advected density. The exact
+ * enthalpy-to-liquid-fraction map then gives the density before the thermodynamic update. For
  *
  *   (rho_new - rho_old_material) / dt + rho_new div(u_new) = 0,
  *
@@ -204,6 +206,7 @@ divergenceSource(const Real material_fraction,
 inline Real
 backwardEulerDivergenceSource(const Real material_fraction,
                               const Real eos_density,
+                              const Real step_back_density,
                               const Real rho_solid,
                               const Real rho_liquid,
                               const Real current_enthalpy,
@@ -215,7 +218,7 @@ backwardEulerDivergenceSource(const Real material_fraction,
   if (!isPCM(material_fraction) || rho_solid == rho_liquid || heating_rate == 0.0)
     return 0.0;
 
-  const Real previous_enthalpy = current_enthalpy - dt * heating_rate / eos_density;
+  const Real previous_enthalpy = current_enthalpy - dt * heating_rate / step_back_density;
   const Real current_liquid_fraction = liquidFractionFromEnthalpy(
       current_enthalpy, material_fraction, rho_solid, rho_liquid, h_solid, h_liquid);
   const Real previous_liquid_fraction = liquidFractionFromEnthalpy(

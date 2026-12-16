@@ -4,8 +4,9 @@ Nx = 40
 length = 0.02
 end_time = 0.1
 time_step = 1e-3
-sample_start = ${fparse length / (2 * Nx)}
-sample_end = ${fparse length - sample_start}
+# Profile/scalar CSV snapshots every 0.5 s of simulated time (rounded to the
+# nearest whole step). Runs shorter than 0.5 s emit only the FINAL snapshot.
+output_step_interval = ${fparse floor(0.5 / time_step + 0.5)}
 inflow_specific_enthalpy = ${fparse 910 * (928.6 - 933.6) + 0.5 * (910 + 1042.4) * (938.6 - 928.6) + 383840 + 1042.4 * (973.6 - 938.6)}
 h_initial = ${inflow_specific_enthalpy}
 h_cold_wall = ${fparse 910 * (298.6 - 933.6)}
@@ -302,33 +303,27 @@ rho_liquid = 2475
   end_time = ${end_time}
 []
 
+# Cell-center profiles sampled by direct element iteration (ElementValueSampler);
+# a point-locator-based LineValueSampler at the same points costs ~40 ms/step at
+# Nx=1280, tripling the paper-run wall time when executed every step.
 [VectorPostprocessors]
   [temperature_profile]
-    type = LineValueSampler
-    start_point = '${sample_start} 0 0'
-    end_point = '${sample_end} 0 0'
-    num_points = ${Nx}
+    type = ElementValueSampler
     variable = T
     sort_by = x
-    execute_on = FINAL
+    execute_on = 'TIMESTEP_END FINAL'
   []
   [liquid_fraction_profile]
-    type = LineValueSampler
-    start_point = '${sample_start} 0 0'
-    end_point = '${sample_end} 0 0'
-    num_points = ${Nx}
+    type = ElementValueSampler
     variable = liquid_fraction
     sort_by = x
-    execute_on = FINAL
+    execute_on = 'TIMESTEP_END FINAL'
   []
   [velocity_profile]
-    type = LineValueSampler
-    start_point = '${sample_start} 0 0'
-    end_point = '${sample_end} 0 0'
-    num_points = ${Nx}
+    type = ElementValueSampler
     variable = vel_x
     sort_by = x
-    execute_on = FINAL
+    execute_on = 'TIMESTEP_END FINAL'
   []
 []
 
@@ -337,7 +332,7 @@ rho_liquid = 2475
     type = ElementExtremeValue
     variable = vel_x
     value_type = max_abs
-    execute_on = FINAL
+    execute_on = 'TIMESTEP_END FINAL'
   []
   # Discrete mass closure: the advected-density change must exactly balance the
   # time-integrated published boundary mass flux (round-off only).
@@ -377,6 +372,7 @@ rho_liquid = 2475
   exodus = false
   [csv]
     type = CSV
-    execute_on = FINAL
+    execute_on = 'TIMESTEP_END FINAL'
+    time_step_interval = ${output_step_interval}
   []
 []

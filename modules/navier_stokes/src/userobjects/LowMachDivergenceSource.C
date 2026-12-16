@@ -36,6 +36,12 @@ LowMachDivergenceSource::validParams()
   params.addRequiredParam<MooseFunctorName>(
       "temporary_density", "End-of-step density produced by the conservative mass solve.");
   params.addRequiredParam<MooseFunctorName>("eos_density", "Current thermodynamic EOS density.");
+  params.addParam<MooseFunctorName>(
+      "step_back_density",
+      "Density dividing the one-step material enthalpy step-back h - dt*q/rho. It must match "
+      "the density the conservative enthalpy time derivative was assembled with: the EOS "
+      "density (the default) under end-of-step EOS synchronization, or the advected density "
+      "when the synchronization is disabled.");
   params.addRequiredParam<MooseFunctorName>("specific_enthalpy",
                                             "Current exact specific enthalpy.");
   params.addRequiredParam<MooseFunctorName>("material_fraction", "Gas/PCM material fraction.");
@@ -67,6 +73,8 @@ LowMachDivergenceSource::LowMachDivergenceSource(const InputParameters & params)
     _enthalpy_advection_kernel_name(getParam<std::string>("enthalpy_advection_kernel")),
     _temporary_density(getFunctor<Real>("temporary_density")),
     _eos_density(getFunctor<Real>("eos_density")),
+    _step_back_density(
+        getFunctor<Real>(isParamValid("step_back_density") ? "step_back_density" : "eos_density")),
     _specific_enthalpy(getFunctor<Real>("specific_enthalpy")),
     _material_fraction_name(getParam<MooseFunctorName>("material_fraction")),
     _material_fraction(getFunctor<Real>("material_fraction")),
@@ -295,6 +303,7 @@ LowMachDivergenceSource::publish()
     Real source =
         LowMachEnthalpy::backwardEulerDivergenceSource(material_fraction,
                                                        eos_density,
+                                                       _step_back_density(elem_arg, state),
                                                        rho_solid,
                                                        rho_liquid,
                                                        current_enthalpy,
@@ -312,7 +321,28 @@ LowMachDivergenceSource::publish()
                 (eos_density * _eos_feedback_steps * _dt);
 
     if (!std::isfinite(source))
-      mooseError(name(), ": non-finite divergence source produced in element ", elem->id(), ".");
+      mooseError(name(),
+                 ": non-finite divergence source produced in element ",
+                 elem->id(),
+                 " at ",
+                 elem->vertex_average(),
+                 ": material_fraction=",
+                 material_fraction,
+                 ", eos_density=",
+                 eos_density,
+                 ", step_back_density=",
+                 _step_back_density(elem_arg, state),
+                 ", temporary_density=",
+                 _temporary_density(elem_arg, state),
+                 ", specific_enthalpy=",
+                 current_enthalpy,
+                 ", heating_rate=",
+                 heating_rate,
+                 ", enthalpy_time_derivative=",
+                 enthalpy_time_derivative,
+                 ", net_outward_enthalpy_flux=",
+                 net_outward_enthalpy_flux,
+                 ".");
     _source[elem->id()] = source;
   }
 }

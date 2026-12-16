@@ -157,6 +157,9 @@ private:
   const Real _low_mach_level_set_aitken_max_relaxation;
   const Real _low_mach_level_set_aitken_max_growth;
   const Real _low_mach_level_set_aitken_projection_amplification;
+  /// Whether every outer sweep fully redistances the transported level set; when false, later
+  /// sweeps of a time step only restore the exact mass constraint
+  const bool _low_mach_level_set_redistance_every_outer_iteration;
   std::size_t _low_mach_fixed_point_residual_index = Moose::invalid_size_t;
   std::vector<std::unique_ptr<NumericVector<Number>>> _low_mach_previous_outer_solutions;
   std::unordered_map<dof_id_type, Real> _low_mach_previous_outer_face_flux;
@@ -170,6 +173,9 @@ private:
   const Real _low_mach_enthalpy_tolerance;
   const Real _low_mach_enthalpy_residual_tolerance;
   const Real _low_mach_enthalpy_l_tol;
+  /// Implicit matrix under-relaxation for each enthalpy-primary Picard correction; damps the
+  /// period-two deferred-correction limit cycle at solidification onset
+  const Real _low_mach_enthalpy_equation_relaxation;
   /// Whether the energy system solves specific enthalpy directly (deferred-correction Picard)
   /// instead of the temperature Newton path
   const bool _low_mach_solve_for_enthalpy;

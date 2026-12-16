@@ -58,6 +58,8 @@ protected:
   const std::string _enthalpy_advection_kernel_name;
   const Moose::Functor<Real> & _temporary_density;
   const Moose::Functor<Real> & _eos_density;
+  /// Density dividing the one-step material enthalpy step-back; defaults to the EOS density.
+  const Moose::Functor<Real> & _step_back_density;
   const Moose::Functor<Real> & _specific_enthalpy;
   const MooseFunctorName _material_fraction_name;
   const Moose::Functor<Real> & _material_fraction;

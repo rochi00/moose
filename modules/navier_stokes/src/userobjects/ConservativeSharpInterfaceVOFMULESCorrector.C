@@ -23,6 +23,7 @@
 #include "FaceInfo.h"
 #include "ElemInfo.h"
 #include "MathFVUtils.h"
+#include "NSFVUtils.h"
 #include "MathUtils.h"
 #include "TimeIntegrator.h"
 
@@ -212,7 +213,8 @@ ConservativeSharpInterfaceVOFMULESCorrector::ConservativeSharpInterfaceVOFMULESC
         _liquid_specific_heat && _gas_specific_heat
             ? std::make_unique<FaceCenteredMapFunctor<Real, std::unordered_map<dof_id_type, Real>>>(
                   _fe_problem.mesh(), blockIDs(), getParam<MooseFunctorName>("rho_cp_phi_name"))
-            : nullptr)
+            : nullptr),
+    _alpha_source_sp_used(_fe_problem.mesh(), blockIDs(), "alpha_source_sp_used", true)
 {
   if (static_cast<bool>(_liquid_specific_heat) != static_cast<bool>(_gas_specific_heat))
     paramError("liquid_specific_heat",
@@ -240,6 +242,7 @@ ConservativeSharpInterfaceVOFMULESCorrector::ConservativeSharpInterfaceVOFMULESC
     UserObject::_subproblem.addFunctor("alpha_phi_limited", _alpha_phi_limited, tid);
     UserObject::_subproblem.addFunctor(_compression_flux_name, _alpha_compression_flux, tid);
     UserObject::_subproblem.addFunctor("rho_phi", _rho_phi, tid);
+    UserObject::_subproblem.addFunctor("alpha_source_sp_used", _alpha_source_sp_used, tid);
     if (_rho_cp_phi)
       UserObject::_subproblem.addFunctor(
           getParam<MooseFunctorName>("rho_cp_phi_name"), *_rho_cp_phi, tid);
@@ -354,12 +357,33 @@ ConservativeSharpInterfaceVOFMULESCorrector::initializeFluxStorage()
     if (_rho_cp_phi)
       (*_rho_cp_phi)[fi->id()] = 0.0;
   }
+
+  for (const auto & elem_info : _fe_problem.mesh().elemInfoVector())
+    if (hasBlocks(elem_info->subdomain_id()))
+      _alpha_source_sp_used[elem_info->elem()->id()] = 0.0;
 }
 
 Real
 ConservativeSharpInterfaceVOFMULESCorrector::cellVolume(const ElemInfo & elem_info) const
 {
   return elem_info.volume() * elem_info.coordFactor();
+}
+
+bool
+ConservativeSharpInterfaceVOFMULESCorrector::negligibleCorrectionFlux(
+    const FaceCorrectionData & data, const Real correction_flux, const Real dt) const
+{
+  // The correction is an integrated flux, so it carries the face measure and shrinks with the
+  // mesh. Testing it against the dimensionless libMesh::TOLERANCE therefore discards every
+  // correction once the mesh is fine enough, which degrades MULES to plain upwind without any
+  // diagnostic. The cell capacity volume/dt is the natural scale: it turns the test into the
+  // dimensionless change in alpha the correction would produce over one step. A face is only
+  // negligible when it is negligible for both cells it touches, hence the smaller volume.
+  Real cell_volume = cellVolume(*data.face->elemInfo());
+  if (data.has_neighbor)
+    cell_volume = std::min(cell_volume, cellVolume(*data.face->neighborInfo()));
+
+  return std::abs(correction_flux) * dt <= libMesh::TOLERANCE * cell_volume;
 }
 
 Real
@@ -492,9 +516,7 @@ ConservativeSharpInterfaceVOFMULESCorrector::thermalEnergyTemperature(
     return MetaPhysicL::raw_value(
         (*_thermal_energy_temperature)(makeElemArg(elem_info.elem()), Moose::currentState()));
 
-  return rho_cp > libMesh::TOLERANCE
-             ? (*_thermal_energy_system->system().current_local_solution)(dof) / rho_cp
-             : 0.0;
+  return NS::safeDivide((*_thermal_energy_system->system().current_local_solution)(dof), rho_cp);
 }
 
 void
@@ -543,7 +565,7 @@ ConservativeSharpInterfaceVOFMULESCorrector::cachePreSubcycleAlpha(const bool us
       if (energy_dof != DofObject::invalid_id)
       {
         const Real rho_cp = cellRhoCp(*elem_info, pre_subcycle_alpha);
-        if (rho_cp > libMesh::TOLERANCE)
+        if (rho_cp > 0.0)
         {
           const auto & energy_solution =
               use_timestep_old ? _thermal_energy_system->solutionOld()
@@ -678,9 +700,10 @@ ConservativeSharpInterfaceVOFMULESCorrector::highOrderFaceValue(const FaceInfo &
            dynamic_cast<LinearFVAdvectionDiffusionExtrapolatedBC *>(face_data.boundary_condition))
     high_order_alpha = boundaryValue(fi, face_data);
   else
-    return std::abs(face_data.volumetric_flux) > libMesh::TOLERANCE
-               ? donorFlux(fi, face_data, elem_alpha) / face_data.integrated_flux
-               : elem_alpha;
+    // The old guard tested volumetric_flux while the division was by integrated_flux; the
+    // division is now guarded by its own denominator.
+    return NS::safeDivide(
+        donorFlux(fi, face_data, elem_alpha), face_data.integrated_flux, elem_alpha);
 
   return high_order_alpha;
 }
@@ -1070,10 +1093,11 @@ ConservativeSharpInterfaceVOFMULESCorrector::applyConfinedScalarTransport(
       const Real in_flux = libmesh_map_find(in_flux_by_dof, dof);
       const Real loss_capacity = cell_volume * std::max(0.0, old_value - lower_bound) / dt;
       const Real gain_capacity = cell_volume * std::max(0.0, upper_bound - old_value) / dt;
-      out_limiter_by_dof.emplace(
-          dof, out_flux > libMesh::TOLERANCE ? boundedAlpha(loss_capacity / out_flux) : 1.0);
-      in_limiter_by_dof.emplace(
-          dof, in_flux > libMesh::TOLERANCE ? boundedAlpha(gain_capacity / in_flux) : 1.0);
+      // Both fluxes are integrated, so an absolute cutoff switches the limiter off entirely
+      // once the mesh is fine enough. safeDivide keeps the true ratio, and boundedAlpha still
+      // clamps a vanishing denominator to the unlimited value the old fallback returned.
+      out_limiter_by_dof.emplace(dof, boundedAlpha(NS::safeDivide(loss_capacity, out_flux, 1.0)));
+      in_limiter_by_dof.emplace(dof, boundedAlpha(NS::safeDivide(gain_capacity, in_flux, 1.0)));
     }
 
     for (const auto i : index_range(face_corrections))
@@ -1280,7 +1304,7 @@ ConservativeSharpInterfaceVOFMULESCorrector::applyThermalEnergyTransport(
                                       ? cellAlpha(*elem_info)
                                       : (*_system->system().current_local_solution)(alpha_dof);
       const Real rho_cp = cellRhoCp(*elem_info, accepted_alpha);
-      if (rho_cp > libMesh::TOLERANCE)
+      if (rho_cp > 0.0)
       {
         const Real temperature = current_local_solution(energy_dof) / rho_cp;
         temperature_solution.set(temperature_dof, temperature);
@@ -1410,6 +1434,14 @@ ConservativeSharpInterfaceVOFMULESCorrector::applyCorrection(const Real dt,
   const auto predictor_face_corrections = collectFaceCorrectionData();
   reportDiagnostics("post_predictor", predictor_face_corrections, dt);
 
+  // Snapshot the implicit source coefficient at the state the implicit alpha predictor and the
+  // bounded corrections below consume. The live Sp functor (e.g. the low-Mach divergence
+  // source) is republished after the alpha solve within the same outer iteration, so discrete
+  // alpha budgets evaluated at the end of the step must use this snapshot instead.
+  for (const auto & elem_info : _fe_problem.mesh().elemInfoVector())
+    if (hasBlocks(elem_info->subdomain_id()))
+      _alpha_source_sp_used[elem_info->elem()->id()] = sourceSp(*elem_info);
+
   if (_num_alpha_corrections == 0)
   {
     const auto & face_corrections = predictor_face_corrections;
@@ -1456,7 +1488,7 @@ ConservativeSharpInterfaceVOFMULESCorrector::applyCorrection(const Real dt,
 
       const Real target_alpha_flux = data.donor_flux + data.correction_flux;
       raw_correction_flux[i] = target_alpha_flux - libmesh_map_find(working_alpha_flux, face_id);
-      accepted_lambda[i] = std::abs(raw_correction_flux[i]) > libMesh::TOLERANCE ? 1.0 : 0.0;
+      accepted_lambda[i] = negligibleCorrectionFlux(data, raw_correction_flux[i], dt) ? 0.0 : 1.0;
     }
 
     std::unordered_map<dof_id_type, std::pair<Real, Real>> local_bounds;
@@ -1576,7 +1608,7 @@ ConservativeSharpInterfaceVOFMULESCorrector::applyCorrection(const Real dt,
       {
         const auto & data = face_corrections[i];
         const Real phi_corr_f = correction_flux(i);
-        if (std::abs(phi_corr_f) < libMesh::TOLERANCE)
+        if (negligibleCorrectionFlux(data, phi_corr_f, dt))
           continue;
 
         if (phi_corr_f > 0.0)
@@ -1632,7 +1664,7 @@ ConservativeSharpInterfaceVOFMULESCorrector::applyCorrection(const Real dt,
       {
         const auto & data = face_corrections[i];
         const Real phi_corr_f = raw_correction_flux[i];
-        if (std::abs(phi_corr_f) < libMesh::TOLERANCE || accepted_lambda[i] <= 0.0)
+        if (negligibleCorrectionFlux(data, phi_corr_f, dt) || accepted_lambda[i] <= 0.0)
           continue;
 
         Real lambda = accepted_lambda[i];
@@ -1673,7 +1705,7 @@ ConservativeSharpInterfaceVOFMULESCorrector::applyCorrection(const Real dt,
     }
 
     for (const auto i : index_range(face_corrections))
-      if (std::abs(raw_correction_flux[i]) > libMesh::TOLERANCE)
+      if (!negligibleCorrectionFlux(face_corrections[i], raw_correction_flux[i], dt))
       {
         const Real correction_weight = correction_it == 0 ? 1.0 : later_correction_relaxation;
         limited_correction_flux[i] =

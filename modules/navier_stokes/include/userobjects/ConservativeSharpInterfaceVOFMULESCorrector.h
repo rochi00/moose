@@ -12,6 +12,7 @@
 #include "GeneralUserObject.h"
 #include "NonADFunctorInterface.h"
 #include "BlockRestrictable.h"
+#include "CellCenteredMapFunctor.h"
 #include "FaceCenteredMapFunctor.h"
 #include "FaceArgInterface.h"
 #include "MooseLinearVariableFV.h"
@@ -114,6 +115,16 @@ private:
   Real boundaryValue(const FaceInfo & fi, const FaceTransportData & face_data) const;
   bool hasFaceSide(const FaceInfo & fi, bool fi_elem_side) const override;
   Real cellVolume(const ElemInfo & elem_info) const;
+  /**
+   * Whether an anti-diffusive correction flux is too small to matter on the cells it touches.
+   * @param data the face the correction acts on
+   * @param correction_flux the integrated correction flux
+   * @param dt the current time step
+   * @return whether the correction moves alpha by less than libMesh::TOLERANCE
+   */
+  bool negligibleCorrectionFlux(const FaceCorrectionData & data,
+                                Real correction_flux,
+                                Real dt) const;
   Real faceMeasure(const FaceInfo & fi) const;
   Real cellAlpha(const ElemInfo & elem_info) const;
   Real oldCellAlpha(const ElemInfo & elem_info) const;
@@ -185,6 +196,11 @@ private:
   FaceCenteredMapFunctor<Real, std::unordered_map<dof_id_type, Real>> _alpha_compression_flux;
   FaceCenteredMapFunctor<Real, std::unordered_map<dof_id_type, Real>> _rho_phi;
   std::unique_ptr<FaceCenteredMapFunctor<Real, std::unordered_map<dof_id_type, Real>>> _rho_cp_phi;
+  /// The implicit source coefficient Sp as consumed by the bounded alpha update of the
+  /// latest correction. The live Sp functor can be republished after the alpha solve
+  /// (e.g. the low-Mach divergence source refreshes each outer iteration), so discrete
+  /// alpha budgets must integrate against this snapshot rather than the live functor.
+  CellCenteredMapFunctor<Real, std::unordered_map<dof_id_type, Real>> _alpha_source_sp_used;
 
   MooseLinearVariableFVReal * _alpha_var = nullptr;
   LinearSystem * _system = nullptr;

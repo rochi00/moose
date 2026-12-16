@@ -78,6 +78,11 @@ protected:
   /// @param abs_tol The scaled absolute tolerance for the linear solve
   /// @param field_relaxation (optional) The relaxation factor for fields if relax_fields is true. Default value is 1.0.
   /// @param min_value_limiter (optional) The minimum value for the solution field
+  /// @param enforce_diagonal_dominance (optional) Whether the matrix relaxation additionally
+  ///        enlarges the diagonal to the off-diagonal absolute row sum. Disable for systems whose
+  ///        matrix carries asymmetric Newton tangents (e.g. the enthalpy-primary conduction
+  ///        operator), where the enlargement acts as a lagged Picard term and stalls the
+  ///        enclosing fixed-point iteration.
   /// @return The normalized residual norm of the equation.
   std::pair<unsigned int, Real>
   solveAdvectedSystem(const unsigned int system_num,
@@ -86,7 +91,8 @@ protected:
                       libMesh::SolverConfiguration & solver_config,
                       const Real abs_tol,
                       const Real field_relaxation = 1.0,
-                      const Real min_value_limiter = std::numeric_limits<Real>::min());
+                      const Real min_value_limiter = std::numeric_limits<Real>::min(),
+                      const bool enforce_diagonal_dominance = true);
 
   /// Whether an active-scalar system contains a nonlinear deferred-correction flux.
   bool activeScalarUsesDeferredCorrection(const unsigned int system_num) const;

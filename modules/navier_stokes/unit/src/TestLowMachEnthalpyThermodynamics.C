@@ -180,6 +180,7 @@ TEST(LowMachEnthalpyThermodynamicsTest, backwardEulerDivergenceMatchesFiniteEOSC
   const Real source =
       LowMachEnthalpy::backwardEulerDivergenceSource(material_fraction,
                                                      current_density,
+                                                     current_density,
                                                      parameters.rho_solid,
                                                      parameters.rho_liquid,
                                                      current_enthalpy,
@@ -203,6 +204,7 @@ TEST(LowMachEnthalpyThermodynamicsTest, backwardEulerDivergenceCapturesEndpointC
 
   EXPECT_LT(
       LowMachEnthalpy::backwardEulerDivergenceSource(material_fraction,
+                                                     current_density,
                                                      current_density,
                                                      parameters.rho_solid,
                                                      parameters.rho_liquid,

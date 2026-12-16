@@ -18,6 +18,7 @@
 #include "SIMPLE.h"
 #include "SubProblem.h"
 #include "FVUtils.h"
+#include "NSFVUtils.h"
 #include "libmesh/dense_matrix.h"
 #include "libmesh/dense_vector.h"
 #include "libmesh/petsc_matrix.h"
@@ -113,21 +114,34 @@ reconstructCellVectorFromFaceNormalScalars(const MooseMesh & moose_mesh,
     }
   }
 
-  bool singular = false;
-  if (dim == 1)
-    singular = std::abs(normal_matrix(0, 0)) <= libMesh::TOLERANCE;
-  else if (dim == 2)
-    singular = std::abs(normal_matrix(0, 0) * normal_matrix(1, 1) -
-                        normal_matrix(0, 1) * normal_matrix(1, 0)) <= libMesh::TOLERANCE;
-  else if (dim == 3)
+  // The matrix entries scale with the summed face measures (dimensional), so an absolute
+  // determinant tolerance falsely flags every cell as singular on fine or small-extent
+  // meshes. Nondimensionalize with the average diagonal entry (non-negative by
+  // construction) and compare the determinant against its dimensionally consistent scale.
+  Real matrix_scale = 0.0;
+  for (const auto i : make_range(dim))
+    matrix_scale += normal_matrix(i, i);
+  matrix_scale /= dim;
+
+  bool singular = matrix_scale <= 0.0;
+  if (!singular)
   {
-    const Real det = normal_matrix(0, 0) * (normal_matrix(1, 1) * normal_matrix(2, 2) -
-                                            normal_matrix(1, 2) * normal_matrix(2, 1)) -
-                     normal_matrix(0, 1) * (normal_matrix(1, 0) * normal_matrix(2, 2) -
-                                            normal_matrix(1, 2) * normal_matrix(2, 0)) +
-                     normal_matrix(0, 2) * (normal_matrix(1, 0) * normal_matrix(2, 1) -
-                                            normal_matrix(1, 1) * normal_matrix(2, 0));
-    singular = std::abs(det) <= libMesh::TOLERANCE;
+    const Real det_tolerance = libMesh::TOLERANCE * std::pow(matrix_scale, dim);
+    if (dim == 1)
+      singular = std::abs(normal_matrix(0, 0)) <= det_tolerance;
+    else if (dim == 2)
+      singular = std::abs(normal_matrix(0, 0) * normal_matrix(1, 1) -
+                          normal_matrix(0, 1) * normal_matrix(1, 0)) <= det_tolerance;
+    else if (dim == 3)
+    {
+      const Real det = normal_matrix(0, 0) * (normal_matrix(1, 1) * normal_matrix(2, 2) -
+                                              normal_matrix(1, 2) * normal_matrix(2, 1)) -
+                       normal_matrix(0, 1) * (normal_matrix(1, 0) * normal_matrix(2, 2) -
+                                              normal_matrix(1, 2) * normal_matrix(2, 0)) +
+                       normal_matrix(0, 2) * (normal_matrix(1, 0) * normal_matrix(2, 1) -
+                                              normal_matrix(1, 1) * normal_matrix(2, 0));
+      singular = std::abs(det) <= det_tolerance;
+    }
   }
 
   if (singular)
@@ -449,7 +463,7 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::pressureVelocityFaceState(
   {
     const Real face_measure = faceMeasure(*fi);
     auto integratedToVolumetricPhi = [face_measure](const Real integrated_phi)
-    { return face_measure > libMesh::TOLERANCE ? integrated_phi / face_measure : 0.0; };
+    { return NS::safeDivide(integrated_phi, face_measure); };
 
     // The sharp pressure equation stores area-integrated phi. Convert back to the
     // normal-flux-density transport convention only at the publication/writeback boundary.
@@ -474,9 +488,8 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::pressureVelocityFaceState(
   else
   {
     const Real face_rho = predictorFaceDensity(fi, time_arg);
-    state.corrected_transport_phi = std::abs(face_rho) > libMesh::TOLERANCE
-                                        ? libmesh_map_find(_face_mass_flux, fi->id()) / face_rho
-                                        : 0.0;
+    state.corrected_transport_phi =
+        NS::safeDivide(libmesh_map_find(_face_mass_flux, fi->id()), face_rho);
   }
 
   return state;
@@ -851,7 +864,10 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::computeDefaultTransientProjectio
     return 0.0;
 
   const Real dt = _fe_problem.dt();
-  if (dt <= libMesh::TOLERANCE)
+  // Only a nonpositive step is invalid here. Comparing a duration against the dimensionless
+  // libMesh::TOLERANCE discards the projection term for every dt at or below 1e-6 s, which is
+  // inside the normal operating range once the Courant limiter throttles a metal-scale run.
+  if (dt <= 0.0)
     return 0.0;
 
   if (!_vel[0]->isInternalFace(*fi))
@@ -883,10 +899,12 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::massFluxDensityToVolumetricNorma
   const Real normal_density_weighted_ainv =
       computeFaceNormalAinv(face_density_weighted_ainv, face_normal);
 
-  if (std::abs(normal_density_weighted_ainv) <= libMesh::TOLERANCE)
+  // A valid normal Ainv can be orders of magnitude below libMesh::TOLERANCE at high density
+  // ratios, so only an exactly zero coefficient forces the density fallback.
+  if (normal_density_weighted_ainv == 0.0)
   {
     const Real face_rho = predictorFaceDensity(fi, Moose::currentState());
-    return std::abs(face_rho) > libMesh::TOLERANCE ? mass_flux_density / face_rho : 0.0;
+    return NS::safeDivide(mass_flux_density, face_rho);
   }
 
   return mass_flux_density * normal_raw_ainv / normal_density_weighted_ainv;
@@ -921,7 +939,7 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::computeFaceNormalScalarGradient(
     const Point delta = fi->dCN();
     const Real delta_mag = delta.norm();
 
-    if (delta_mag <= libMesh::TOLERANCE)
+    if (delta_mag <= 0.0)
       return 0.0;
 
     const Real value_jump = neighbor_value - elem_value;
@@ -960,7 +978,7 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::computeFaceNormalPressureGradien
     const Real neighbor_p = _p->getElemValue(*fi->neighborInfo(), time_arg);
     const Real normal_spacing = std::abs(fi->dCN() * fi->normal());
 
-    return normal_spacing > libMesh::TOLERANCE ? (neighbor_p - elem_p) / normal_spacing : 0.0;
+    return NS::safeDivide(neighbor_p - elem_p, normal_spacing);
   }
 
   if (_pressure_boundary_normal_gradient_valid)
@@ -971,7 +989,7 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::computeFaceNormalPressureGradien
   const Point cell_to_face = fi->faceCentroid() - fluid_centroid;
   const Real normal_spacing = std::abs(cell_to_face * fi->normal());
 
-  if (normal_spacing <= libMesh::TOLERANCE)
+  if (normal_spacing <= 0.0)
     return 0.0;
 
   const Real elem_p = _p->getElemValue(elem_info, time_arg);
@@ -1138,7 +1156,10 @@ ConservativeSharpInterfaceRhieChowMassFluxBase::computeLeastSquaresCellInterface
     return 0.0;
 
   const Real cell_volume = elem_info.volume() * elem_info.coordFactor();
-  if (cell_volume <= libMesh::TOLERANCE)
+  // A cell is degenerate only at zero volume. An absolute libMesh::TOLERANCE cutoff is a
+  // mesh-size test in disguise: in 2D it rejects every cell finer than 1e-3 m, which silently
+  // zeroed the curvature, and with it surface tension, on all of the metal-scale meshes.
+  if (cell_volume <= 0.0)
     return 0.0;
 
   const RealVectorValue elem_gradient =

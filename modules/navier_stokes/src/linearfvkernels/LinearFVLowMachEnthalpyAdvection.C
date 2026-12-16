@@ -108,6 +108,11 @@ void
 LinearFVLowMachEnthalpyAdvection::setupFaceData(const FaceInfo * face_info)
 {
   LinearFVFluxKernel::setupFaceData(face_info);
+  // The assembly loop injects the face area only after setupFaceData() returns (see
+  // ComputeLinearFVFaceThread), so refresh it here before use: otherwise the first face of
+  // the first assembly reads an uninitialized value and every later face reads the previous
+  // face's area.
+  _current_face_area = face_info->faceArea() * face_info->faceCoord();
 
   if (_use_fixed_point_flux)
   {

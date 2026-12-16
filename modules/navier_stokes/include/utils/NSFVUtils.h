@@ -14,6 +14,7 @@
 #include "FaceInfo.h"
 
 #include <array>
+#include <cmath>
 
 class MooseObject;
 class InputParameters;
@@ -45,6 +46,29 @@ InputParameters interpolationParameters();
 
 namespace NS
 {
+/**
+ * Divide \p numerator by \p denominator, returning \p fallback when the quotient is not
+ * representable.
+ *
+ * Guarding a division with an absolute cutoff such as libMesh::TOLERANCE is only meaningful
+ * when the denominator is dimensionless and O(1). libMesh documents that constant as a
+ * floating point equality tolerance ("v == 0 is changed to std::abs(v) < TOLERANCE"), so
+ * applying it to the dimensional quantities carried by the finite volume machinery -- face
+ * areas, cell volumes, densities, integrated fluxes, time steps -- turns the guard into a
+ * problem-scale test in disguise. It then rejects perfectly valid values on fine meshes, in
+ * small-extent domains, and for any area or volume in 3D. The test below is unit free: it
+ * asks only whether the quotient itself came out finite.
+ */
+inline Real
+safeDivide(const Real numerator, const Real denominator, const Real fallback = 0.0)
+{
+  if (denominator == 0.0)
+    return fallback;
+
+  const Real quotient = numerator / denominator;
+  return std::isfinite(quotient) ? quotient : fallback;
+}
+
 using LinearFVVelocityVariableArray = std::array<const MooseLinearVariableFVReal *, 3>;
 
 /**

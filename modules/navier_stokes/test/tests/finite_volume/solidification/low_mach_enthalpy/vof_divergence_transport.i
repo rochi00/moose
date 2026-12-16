@@ -98,10 +98,13 @@
   []
   [alpha_divergence]
     type = ParsedFunctorMaterial
-    # This is the cellwise source in d(alpha)/dt + div(alpha*u) = alpha*div(u).
+    # This is the cellwise source in d(alpha)/dt + div(alpha*u) = alpha*div(u). The budget
+    # must use the source snapshot the alpha solve consumed (published by the MULES
+    # corrector): the live divergence source is republished after the alpha solve within
+    # each outer iteration, so its end-of-step value differs from the one alpha used.
     property_name = alpha_divergence
-    functor_names = 'alpha low_mach_divergence_source'
-    expression = 'alpha * low_mach_divergence_source'
+    functor_names = 'alpha alpha_source_sp_used'
+    expression = 'alpha * alpha_source_sp_used'
   []
 []
 

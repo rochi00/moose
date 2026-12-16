@@ -129,6 +129,9 @@ protected:
   const Real _relative_tolerance;
   const unsigned int _maximum_iterations;
   const unsigned int _redistance_iterations;
+  /// Early-exit tolerance on the normalized core-band update; zero always runs the full
+  /// redistance_iterations pseudo-time steps
+  const Real _redistance_tolerance;
   /// Whether the level set is algebraically re-seeded from the coupled volume fraction and
   /// redistanced instead of geometrically reconstructed from PLIC segments
   const bool _seed_from_volume_fraction;

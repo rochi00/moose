@@ -1,2 +1,0 @@
-time,active_elements,bottom_boundary_value,composite_center_l2_error,geometric_conservation_error,integrated_outward_boundary_flux,left_boundary_value,mass_balance_error,mass_change,maximum_center_error,net_outward_boundary_flux,patch_center_l2_error,pulse_mass,right_boundary_value,top_boundary_value
-1,304,3.2938907744444e-20,0.097541290201548,0,5.4210108624275e-20,3.2938907744444e-20,1.8253847127586e-05,-1.8253847127586e-05,0.35861211481588,0.0060724981177103,0.005691899667429,0.16067768883413,0.0030362490588551,0.0030362490588551

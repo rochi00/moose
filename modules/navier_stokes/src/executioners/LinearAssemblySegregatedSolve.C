@@ -666,7 +666,8 @@ LinearAssemblySegregatedSolve::solveAdvectedSystem(const unsigned int system_num
                                                    SolverConfiguration & solver_config,
                                                    const Real absolute_tol,
                                                    const Real field_relaxation,
-                                                   const Real min_value_limiter)
+                                                   const Real min_value_limiter,
+                                                   const bool enforce_diagonal_dominance)
 {
   _problem.setCurrentLinearSystem(system_num);
 
@@ -689,7 +690,7 @@ LinearAssemblySegregatedSolve::solveAdvectedSystem(const unsigned int system_num
   _problem.computeLinearSystemSys(li_system, mmat, rhs, true);
 
   // Go and relax the system matrix and the right hand side
-  NS::FV::relaxMatrix(mmat, relaxation_factor, *diff_diagonal);
+  NS::FV::relaxMatrix(mmat, relaxation_factor, *diff_diagonal, enforce_diagonal_dominance);
   NS::FV::relaxRightHandSide(rhs, solution, *diff_diagonal);
 
   if (_print_fields)

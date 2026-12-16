@@ -498,6 +498,11 @@ RhieChowMassFlux::maxCourant(const Real dt,
     max_courant = std::max(max_courant, courant);
   }
 
+  // The scan above only covers this rank's partition. Consumers (time steppers, subcycle
+  // counts) require a parallel-consistent value: a rank-local maximum lets every rank march
+  // with a different dt, silently desynchronizing the per-rank simulation clocks.
+  _communicator.max(max_courant);
+
   return max_courant;
 }
 

@@ -14,6 +14,7 @@
 #include "ConservativeSharpInterfaceVOFMULESCorrector.h"
 #include "MassConservedLevelSetCorrector.h"
 #include "FEProblemBase.h"
+#include "LinearFVEnthalpyConduction.h"
 #include "LinearFVLowMachDivergence.h"
 #include "LinearFVLowMachEnthalpyAdvection.h"
 #include "LinearFVLowMachMassAdvection.h"
@@ -314,6 +315,13 @@ ReducedPressurePIMPLESolve::validParams()
       "low_mach_level_set_aitken_projection_amplification>=1",
       "Maximum accepted ratio between the projected level-set update and the proposed relaxed "
       "update before the Aitken factor is reduced.");
+  params.addParam<bool>(
+      "low_mach_level_set_redistance_every_outer_iteration",
+      true,
+      "Fully redistance the transported level set in every outer sweep. When false, only the "
+      "first sweep of each time step redistances; later sweeps re-transport the same step from "
+      "the redistanced old state and restore only the exact mass constraint, which preserves "
+      "the signed-distance quality at a fraction of the cost.");
   params.addParam<UserObjectName>(
       "low_mach_enthalpy_state",
       "",
@@ -349,6 +357,15 @@ ReducedPressurePIMPLESolve::validParams()
       "0.0<low_mach_enthalpy_l_tol & low_mach_enthalpy_l_tol<1.0",
       "Relative linear-solver tolerance for each Newton temperature equation. This must be "
       "tighter than the nonlinear conservative-residual tolerance.");
+  params.addRangeCheckedParam<Real>(
+      "low_mach_enthalpy_equation_relaxation",
+      1.0,
+      "0<low_mach_enthalpy_equation_relaxation & low_mach_enthalpy_equation_relaxation<=1",
+      "Implicit matrix under-relaxation engaged adaptively for the enthalpy-primary Picard "
+      "corrections: iterations start unrelaxed, and the first residual increase (the signature "
+      "of the period-two deferred-correction limit cycle at the mushy front) engages this "
+      "factor for the remaining corrections. Under-relaxation preserves the converged solution "
+      "exactly.");
   params.addParam<bool>(
       "low_mach_solve_for_enthalpy",
       false,
@@ -374,10 +391,12 @@ ReducedPressurePIMPLESolve::validParams()
                               "low_mach_level_set_aitken_max_relaxation "
                               "low_mach_level_set_aitken_max_growth "
                               "low_mach_level_set_aitken_projection_amplification "
+                              "low_mach_level_set_redistance_every_outer_iteration "
                               "low_mach_enthalpy_state low_mach_divergence_source "
                               "low_mach_solid_drag "
                               "low_mach_enthalpy_max_iterations low_mach_enthalpy_tolerance "
                               "low_mach_enthalpy_residual_tolerance low_mach_enthalpy_l_tol "
+                              "low_mach_enthalpy_equation_relaxation "
                               "low_mach_solve_for_enthalpy low_mach_synchronize_density_to_eos",
                               "Low-Mach Mass Equation");
   return params;
@@ -409,12 +428,16 @@ ReducedPressurePIMPLESolve::ReducedPressurePIMPLESolve(Executioner & ex)
     _low_mach_level_set_aitken_max_growth(getParam<Real>("low_mach_level_set_aitken_max_growth")),
     _low_mach_level_set_aitken_projection_amplification(
         getParam<Real>("low_mach_level_set_aitken_projection_amplification")),
+    _low_mach_level_set_redistance_every_outer_iteration(
+        getParam<bool>("low_mach_level_set_redistance_every_outer_iteration")),
     _low_mach_enthalpy_state(nullptr),
     _low_mach_divergence_source(nullptr),
     _low_mach_enthalpy_max_iterations(getParam<unsigned int>("low_mach_enthalpy_max_iterations")),
     _low_mach_enthalpy_tolerance(getParam<Real>("low_mach_enthalpy_tolerance")),
     _low_mach_enthalpy_residual_tolerance(getParam<Real>("low_mach_enthalpy_residual_tolerance")),
     _low_mach_enthalpy_l_tol(getParam<Real>("low_mach_enthalpy_l_tol")),
+    _low_mach_enthalpy_equation_relaxation(
+        getParam<Real>("low_mach_enthalpy_equation_relaxation")),
     _low_mach_solve_for_enthalpy(getParam<bool>("low_mach_solve_for_enthalpy")),
     _low_mach_synchronize_density_to_eos(getParam<bool>("low_mach_synchronize_density_to_eos"))
 {
@@ -768,10 +791,32 @@ ReducedPressurePIMPLESolve::solvePicardLowMachEnthalpyEquation(ResidualStorage &
   unsigned int total_linear_iterations = 0;
   unsigned int nonlinear_iterations = 0;
 
+  // Freeze the conduction face conductivities alongside the advective enthalpy flux for this
+  // sweep: the sweep-entry assembly captures them, later assemblies replay them, and the outer
+  // iteration refreshes them. This removes the lagged dk/dh * dT sensitivity that otherwise
+  // dominates the Picard contraction at steep mushy fronts.
+  std::vector<LinearFVFluxKernel *> energy_flux_kernels;
+  _problem.theWarehouse()
+      .query()
+      .condition<AttribSysNum>(_energy_sys_number)
+      .condition<AttribSystem>("LinearFVFluxKernel")
+      .queryInto(energy_flux_kernels);
+  std::vector<LinearFVEnthalpyConduction *> conduction_kernels;
+  for (auto * const kernel : energy_flux_kernels)
+    if (auto * const conduction = dynamic_cast<LinearFVEnthalpyConduction *>(kernel))
+      conduction_kernels.push_back(conduction);
+
+  for (auto * const conduction : conduction_kernels)
+    conduction->beginFixedPointConductivityCapture();
   _low_mach_divergence_source->beginFixedPointEnthalpySolve();
   auto nonlinear_residual = assembleLowMachEnthalpyResidual();
   _low_mach_divergence_source->finishFixedPointEnthalpyInitialization();
+  for (auto * const conduction : conduction_kernels)
+    conduction->finishFixedPointConductivityCapture();
 
+  Real relaxation = 1.0;
+  unsigned int consecutive_decreases = 0;
+  Real previous_normalized_residual = nonlinear_residual.normalized();
   for (const auto nonlinear_iteration : make_range(_low_mach_enthalpy_max_iterations))
   {
     if (nonlinear_residual.converged(_low_mach_enthalpy_residual_tolerance))
@@ -781,13 +826,19 @@ ReducedPressurePIMPLESolve::solvePicardLowMachEnthalpyEquation(ResidualStorage &
     _problem.execute(EXEC_NONLINEAR);
     _low_mach_divergence_source->beginEnthalpyAssembly();
 
+    // Diagonal-dominance enforcement is disabled: the conduction matrix carries asymmetric
+    // per-side Newton tangents (tiny mushy own-column against large solid/liquid neighbor
+    // columns), so the Juretic diagonal enlargement would re-introduce a lagged Picard term
+    // D*(h - h_old) with contraction D/(D + diag) -> 1 at phase contrast (measured
+    // 0.93/iteration), while the matrix remains column-dominant by conservation.
     const auto energy_residual = solveAdvectedSystem(_energy_sys_number,
                                                      *_energy_system,
-                                                     1.0,
+                                                     relaxation,
                                                      _energy_linear_control,
                                                      _energy_l_abs_tol,
                                                      1.0,
-                                                     std::numeric_limits<Real>::lowest());
+                                                     std::numeric_limits<Real>::lowest(),
+                                                     /*enforce_diagonal_dominance=*/false);
     total_linear_iterations += energy_residual.first;
 
     _problem.execute(EXEC_NONLINEAR);
@@ -797,7 +848,31 @@ ReducedPressurePIMPLESolve::solvePicardLowMachEnthalpyEquation(ResidualStorage &
 
     _console << " Low-Mach enthalpy Picard correction " << nonlinear_iteration + 1
              << ": nonlinear residual: " << COLOR_GREEN << nonlinear_residual.normalized()
-             << COLOR_DEFAULT << std::endl;
+             << COLOR_DEFAULT;
+    if (relaxation < 1.0)
+      _console << ", relaxation: " << relaxation;
+    _console << std::endl;
+
+    // A residual increase is the signature of the period-two deferred-correction limit cycle
+    // at the mushy front; engage implicit under-relaxation to damp it, but only transiently:
+    // on a diffusion-dominated affine system the relaxed iteration contracts at
+    // (1-omega)/(1-omega*mu) with Jacobi radius mu = Fo/(1+Fo) -> 1 as dt grows, so a
+    // permanently latched relaxation makes an otherwise convergent solve crawl (measured
+    // 0.94/iteration at Fo ~ 13). Three consecutive decreases restore full Picard steps; a
+    // genuine lambda ~ -1 cycle alternates up/down and therefore cannot fake them, and any
+    // re-formed cycle re-engages the damping on its first increase.
+    const Real normalized_residual = nonlinear_residual.normalized();
+    if (normalized_residual > previous_normalized_residual)
+    {
+      relaxation = _low_mach_enthalpy_equation_relaxation;
+      consecutive_decreases = 0;
+    }
+    else if (relaxation < 1.0 && ++consecutive_decreases >= 3)
+    {
+      relaxation = 1.0;
+      consecutive_decreases = 0;
+    }
+    previous_normalized_residual = normalized_residual;
   }
 
   if (!nonlinear_residual.converged(_low_mach_enthalpy_residual_tolerance))
@@ -1812,7 +1887,14 @@ ReducedPressurePIMPLESolve::solveOneVolumeFractionSystem(const unsigned int i,
     {
       // Projection magnitude is not an outer residual: the same nonzero correction can reproduce
       // an unchanged corrected level set. The coupled outer-state snapshot measures convergence.
-      level_set_corrector->correct();
+      // Later outer sweeps re-transport the same physical step from the redistanced old state, so
+      // their advected candidate carries only a single step of distance distortion; the optional
+      // once-per-step mode restores just the exact mass constraint on those sweeps.
+      if (_low_mach_level_set_redistance_every_outer_iteration || _current_outer_iteration <= 1 ||
+          level_set_corrector->usesCoupledVolumeFraction())
+        level_set_corrector->correct();
+      else
+        level_set_corrector->correctMassOnly();
       if (_has_low_mach_mass_system)
         applyLevelSetAitkenRelaxation(i, *system, *level_set_corrector);
     }

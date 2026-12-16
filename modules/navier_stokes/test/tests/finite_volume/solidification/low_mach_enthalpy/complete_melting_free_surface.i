@@ -316,8 +316,23 @@
 
 [Executioner]
   type = ReducedPressurePIMPLE
-  scheme = bdf2
   rhie_chow_user_object = ins_rhie_chow_interpolator
+
+  # The MULES-bounded volume fraction must use a single-step integrator: BDF2's
+  # old-time combination (4/3) alpha^n - (1/3) alpha^(n-1) extrapolates above one at a
+  # sharpening front (e.g. with interface compression), which no monotone spatial
+  # operator can bound and which trips the hard alpha-boundedness check. The remaining
+  # variables keep BDF2.
+  [TimeIntegrators]
+    [alpha_backward_euler]
+      type = ImplicitEuler
+      variables = 'alpha'
+    []
+    [bdf2]
+      type = BDF2
+      variables = 'vel_x pressure rho_adv T'
+    []
+  []
 
   momentum_systems = u_system
   pressure_system = pressure_system

@@ -111,6 +111,13 @@ MassConservedLevelSetCorrector::validParams()
       "redistance_iterations>0",
       "Number of second-order explicit TVD Runge-Kutta pseudo-time steps used to restore signed "
       "distance.");
+  params.addRangeCheckedParam<Real>(
+      "redistance_tolerance",
+      0.0,
+      "redistance_tolerance>=0",
+      "Early-exit tolerance on the maximum grid-normalized level-set update over the interface "
+      "core band during redistancing. Zero always performs 'redistance_iterations' pseudo-time "
+      "steps.");
   params.addParam<bool>(
       "seed_level_set_from_volume_fraction",
       false,
@@ -151,6 +158,7 @@ MassConservedLevelSetCorrector::MassConservedLevelSetCorrector(const InputParame
     _relative_tolerance(getParam<Real>("relative_tolerance")),
     _maximum_iterations(getParam<unsigned int>("maximum_iterations")),
     _redistance_iterations(getParam<unsigned int>("redistance_iterations")),
+    _redistance_tolerance(getParam<Real>("redistance_tolerance")),
     _seed_from_volume_fraction(getParam<bool>("seed_level_set_from_volume_fraction")),
     _report(getParam<bool>("report")),
     _conserved_mass(
@@ -957,6 +965,7 @@ MassConservedLevelSetCorrector::redistance(const Moose::StateArg & state)
   };
 
   Real final_normalized_update = 0.0;
+  unsigned int completed_iterations = 0;
   for (const auto pseudo_step : make_range(_redistance_iterations))
   {
     (void)pseudo_step;
@@ -986,6 +995,9 @@ MassConservedLevelSetCorrector::redistance(const Moose::StateArg & state)
     }
     _communicator.max(local_maximum_update);
     final_normalized_update = local_maximum_update / _minimum_grid_spacing;
+    ++completed_iterations;
+    if (_redistance_tolerance > 0.0 && final_normalized_update <= _redistance_tolerance)
+      break;
   }
 
   unsigned int changed_phase_signs = 0;
@@ -1004,7 +1016,7 @@ MassConservedLevelSetCorrector::redistance(const Moose::StateArg & state)
                " narrow-band cells.");
 
   if (_report)
-    _console << name() << ": TVD RK2 redistance completed " << _redistance_iterations
+    _console << name() << ": TVD RK2 redistance completed " << completed_iterations
              << " pseudo-time iterations over " << convergence_cells.size()
              << " owned core cells and " << active_cells.size()
              << " owned active cells with normalized update " << final_normalized_update

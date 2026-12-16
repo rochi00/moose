@@ -11,7 +11,12 @@ from stefan_reference import CASES, interface_state, temperature
 
 
 def read_profile(file_base, name, value_name):
-    matches = sorted(glob.glob(f"{file_base}_{name}_*.csv"))
+    # Sort by the numeric output suffix: unpadded timestep-numbered snapshots
+    # (for example _9500 and _10000) do not order correctly lexicographically.
+    matches = sorted(
+        glob.glob(f"{file_base}_{name}_*.csv"),
+        key=lambda path: int(path.rsplit("_", 1)[-1].removesuffix(".csv")),
+    )
     if not matches:
         raise FileNotFoundError(f"no {name} CSV found for file base '{file_base}'")
     with open(matches[-1], newline="", encoding="utf-8") as stream:

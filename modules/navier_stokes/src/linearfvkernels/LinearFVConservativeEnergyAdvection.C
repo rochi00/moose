@@ -110,6 +110,9 @@ void
 LinearFVConservativeEnergyAdvection::setupFaceData(const FaceInfo * face_info)
 {
   LinearFVFluxKernel::setupFaceData(face_info);
+  // The assembly loop injects the face area only after setupFaceData() returns (see
+  // ComputeLinearFVFaceThread), so refresh it here before the normalization below reads it.
+  _current_face_area = face_info->faceArea() * face_info->faceCoord();
 
   _face_flux = _rho_cp_face_flux(functorFaceArg(_rho_cp_face_flux, *face_info), determineState());
   if (_face_flux_is_integrated)

@@ -13,13 +13,17 @@
 #include "FVFaceInterpolationMethod.h"
 #include "FVInterpolationMethodInterface.h"
 
+#include <unordered_map>
+
 /**
  * Conduction term for the enthalpy-primary low-Mach phase-change method. The matrix carries
- * the implicit coefficient k*dT/dh acting on the specific-enthalpy variable, while a deferred
- * right-hand-side correction restores the exact two-point k*grad(T) face flux at convergence
- * of the enclosing fixed-point iteration. In single-phase cells the temperature is an affine
- * function of the enthalpy, so the correction is identically zero there; only faces touching
- * the mushy front iterate.
+ * the Newton tangents of the exact two-point flux F = k_f*(T(h_C) - T(h_N))/d: the h_C column
+ * holds k_f*dT/dh|_C and the h_N column k_f*dT/dh|_N with cell-local slopes, while a deferred
+ * right-hand-side correction restores the exact flux at convergence of the enclosing
+ * fixed-point iteration. Because the matrix and the lagged correction share the same tangents,
+ * the correction's derivative with respect to the lagged enthalpies vanishes: the iteration
+ * converges at Newton quality independent of dt and mesh spacing, and only cells whose
+ * tangent changes between iterations (solidus/liquidus crossings) iterate.
  */
 class LinearFVEnthalpyConduction : public LinearFVFluxKernel, public FVInterpolationMethodInterface
 {
@@ -48,19 +52,31 @@ public:
 
   virtual Real computeBoundaryRHSContribution(const LinearFVBoundaryCondition & bc) override;
 
+  /**
+   * Begin capturing the face conductivities of the next assembly so that they stay frozen
+   * over the remainder of the enclosing enthalpy fixed-point sweep. The conductivity varies
+   * with the liquid fraction, and at a steep front its lagged variation dk/dh * dT dominates
+   * the Newton tangent k * dT/dh; freezing it per sweep makes the within-sweep operator
+   * piecewise linear in the enthalpy (the segregated property treatment of the reference
+   * algorithm), while the outer iteration refreshes it.
+   */
+  void beginFixedPointConductivityCapture();
+  /// Stop capturing and replay the captured face conductivities in subsequent assemblies.
+  void finishFixedPointConductivityCapture();
+
 protected:
-  /// Computes and caches the implicit (k*dT/dh) and exact (k) face coefficients.
+  /// Computes and caches the per-side tangent coefficients k_f*dT/dh|_C, k_f*dT/dh|_N and
+  /// the exact face conductivity k_f.
   void computeFaceCoefficients();
 
-  /**
-   * Computes the matrix contribution of the implicit k*dT/dh face flux. The cached value
-   * is used with different signs for the cell and neighbor rows.
-   */
-  Real computeFluxMatrixContribution();
+  /// Returns the face conductivity for the current face, frozen over the fixed-point sweep
+  /// when the capture machinery is engaged.
+  Real faceConductivity(const Real live_value);
 
   /**
    * Computes the deferred-correction right hand side contribution which replaces the
-   * implicit k*dT/dh enthalpy flux with the exact two-point k*grad(T) flux at convergence.
+   * lagged per-side tangent enthalpy flux with the exact two-point k*grad(T) flux at
+   * convergence.
    */
   Real computeFluxRHSContribution();
 
@@ -76,14 +92,20 @@ protected:
   /// Optional interpolation method for the face coefficients
   const FVFaceInterpolationMethod * _coeff_interp_method;
 
-  /// The cached matrix contribution
-  Real _flux_matrix_contribution;
-
   /// The cached right hand side contribution
   Real _flux_rhs_contribution;
 
-  /// Cache for the interpolated face coefficients
+  /// Cache for the face coefficients
   bool _cached_face_coefficients;
-  Real _face_implicit_coefficient;
+  /// Newton tangent coefficients k_f*dT/dh evaluated with the elem- and neighbor-local slopes
+  Real _face_elem_coefficient;
+  Real _face_neighbor_coefficient;
   Real _face_conductivity;
+
+  /// Face conductivities frozen over one enthalpy fixed-point sweep
+  std::unordered_map<dof_id_type, Real> _fixed_point_face_conductivity;
+  /// Whether the next assembly captures its face conductivities
+  bool _capture_fixed_point_conductivity = false;
+  /// Whether assemblies replay the captured face conductivities
+  bool _use_fixed_point_conductivity = false;
 };

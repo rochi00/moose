@@ -166,6 +166,13 @@
     type = CSVDiff
     input = complete_melting_free_surface.i
     csvdiff = enthalpy_flux_partition_sync.csv
+    # The alpha-boundedness residual columns (min alpha, far-gas alpha, backflow-free
+    # boundary flux) are physically zero and carry only O(1e-9), partitioning-dependent
+    # limiter roundoff; give exactly these columns a noise-floor abs_zero while all
+    # physics columns keep the default precision.
+    override_columns = 'minimum_material_fraction right_bulk_material_fraction right_alpha_flux'
+    override_abs_zero = '1e-7 1e-7 1e-7'
+    override_rel_err = '5.5e-6 5.5e-6 5.5e-6'
     cli_args = 'Executioner/num_steps=20 Outputs/file_base=enthalpy_flux_partition_sync'
     requirement = 'The low-Mach divergence source shall exchange the final assembled enthalpy '
                   'flux on processor-partition faces and reproduce the serial melting result.'
@@ -223,11 +230,34 @@
                   'gas and PCM states.'
   []
 
+  [complete_melting_free_surface_hmode]
+    type = RunApp
+    input = complete_melting_free_surface_hmode.i
+    cli_args = 'Outputs/file_base=complete_melting_free_surface_hmode'
+    requirement = 'The h-primary low-Mach enthalpy method shall melt an initially solid PCM with '
+                  'a coupled gas free surface without end-of-step EOS density synchronization, '
+                  'using the advected-density enthalpy step-back in the divergence source.'
+    max_threads = 1
+    max_time = 120
+  []
+  [complete_melting_free_surface_hmode_compare]
+    type = RunCommand
+    command = 'python3 validate_complete_melting.py --csv complete_melting_free_surface_hmode.csv'
+    prereq = complete_melting_free_surface_hmode
+    requirement = 'The h-primary gas-coupled melting result shall conserve PCM mass, preserve '
+                  'bounded bulk states, and reach the density-ratio free-surface displacement '
+                  'without teleporting mass through an EOS density reset.'
+  []
+
   [complete_melting_free_surface_compressed]
     type = RunApp
     input = complete_melting_free_surface.i
+    # The MULES-bounded volume fraction integrates with backward Euler (see the input's
+    # TimeIntegrators comment), whose O(dt) front lag needs the halved step to hold the
+    # sharpened-interface PCM-mass transient within the unchanged validation tolerance.
     cli_args = 'Physics/NavierStokes/ConservativeSharpInterfaceVOFSegregated/'
                'material_indicator/compression_factor=1 '
+               'Executioner/dt=0.005 Executioner/num_steps=200 '
                'Outputs/file_base=complete_melting_free_surface_compressed'
     requirement = 'The coupled implicit low-Mach enthalpy and conservative VOF method shall '
                   'include its interface-compression flux in the common mass flux.'
